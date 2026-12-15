@@ -44,6 +44,10 @@ CALIBRATION_FILE = os.path.join(HERE, "calibration.json")
 
 # HSV colour thresholds for the red and green fields (OpenCV ranges)
 RED_RANGES = [((0, 90, 70), (12, 255, 255)), ((165, 90, 70), (180, 255, 255))]
+# Second try when the board is not found with RED_RANGES: some cameras show the red fields as
+# a pale salmon pink (laptop 15.12.: red saturation ~90-97, half of it below 90 -> no ring).
+# Only a fallback - as the first try it made weaker fits on the home camera.
+RED_RANGES_PALE = [((0, 55, 70), (12, 255, 255)), ((165, 55, 70), (180, 255, 255))]
 GREEN_RANGE = ((35, 60, 50), (95, 255, 255))
 
 # Fine fit
@@ -108,7 +112,7 @@ def _touching(mask, other, k):
     return keep[labels]
 
 
-def red_green_mask(img):
+def red_green_mask(img, red_ranges=None):
     """
     Mask of the red and green fields. Red only counts where it touches green and the other way
     round - on the board they always alternate, while a reddish wall, wood or a green flight
@@ -116,7 +120,7 @@ def red_green_mask(img):
     """
     hsv = cv.cvtColor(img, cv.COLOR_BGR2HSV)
     red = np.zeros(img.shape[:2], np.uint8)
-    for lo, hi in RED_RANGES:
+    for lo, hi in (red_ranges or RED_RANGES):
         red |= cv.inRange(hsv, np.array(lo), np.array(hi))
     green = cv.inRange(hsv, np.array(GREEN_RANGE[0]), np.array(GREEN_RANGE[1]))
     small = np.ones((3, 3), np.uint8)
@@ -882,35 +886,16 @@ def calibrate(img, twenty_point=None, previous=None, log=print, path=CALIBRATION
     log = log or (lambda *a: None)
     lab = lab_image(img)
 
-    mask = red_green_mask(img)
-    candidates = find_ring_candidates(mask)
-    if not candidates:
+    found, best_G, best_score = _coarse_fit(img, lab, RED_RANGES, log)
+    if best_G is None or best_score < 0.35:
+        # pale red (see RED_RANGES_PALE) - keep whichever try matches better
+        found2, G2, s2 = _coarse_fit(img, lab, RED_RANGES_PALE, log, note=" (pale red)")
+        found = found or found2
+        if G2 is not None and s2 > best_score:
+            best_G, best_score = G2, s2
+    if not found:
         raise RuntimeError("Could not find the dartboard (no red/green ring). "
                            "Is the whole board visible and well lit?")
-
-    # Each candidate could be the double ring or the triple ring (e.g. when a dart breaks the
-    # double ring). Try both, keep the fit whose edges match the photo best.
-    best_G, best_score = None, 0.0
-    for ellipse in candidates:
-        center = find_bull(mask, ellipse)
-        G0 = initial_homography(ellipse, center)
-        for name in ("double_out", "triple_out"):
-            G = np.diag([RINGS[name], RINGS[name], 1.0]) @ G0
-            try:
-                G = refine(lab, G)
-            except (RuntimeError, np.linalg.LinAlgError):
-                continue
-            contrast = colour_contrast(lab, G)
-            s = fit_score(lab, G) if contrast > 5.0 else 0.0
-            if s > best_score:
-                best_G, best_score = G, s
-                log(f"coarse: ellipse at ({ellipse[0][0]:.0f}, {ellipse[0][1]:.0f}) "
-                    f"{ellipse[1][0]:.0f}x{ellipse[1][1]:.0f} px as {name}: "
-                    f"match {s:.0%}, colour contrast {contrast:.0f}")
-            if best_score > 0.75:
-                break
-        if best_score > 0.75:
-            break
     if best_G is None or best_score < 0.35:
         raise RuntimeError(f"The board rings could not be fitted (best match {best_score:.0%}). "
                            "Is the whole board visible and well lit?")
@@ -946,12 +931,85 @@ def calibrate(img, twenty_point=None, previous=None, log=print, path=CALIBRATION
             previous = Calibration.load(path)
         if previous is not None and previous.twenty_point is not None \
                 and tuple(previous.image_size) == calib.image_size:
-            twenty_point = previous.twenty_point
+            # not the old pixel: when the camera was moved it lies in another sector now
+            # (laptop 15.12.: board 130 px higher -> the 20 turned by 2 sectors, a 2 scored 3)
+            twenty_point = _carry_twenty(previous, calib) if previous.oriented \
+                else previous.twenty_point
     if twenty_point is not None:
         calib.set_twenty(twenty_point)
 
     log(f"calibration done in {quality['seconds']} s: {calib.summary()}")
     return calib
+
+
+def _coarse_fit(img, lab, red_ranges, log, note=""):
+    """Find the board rings with the given red thresholds.
+    Returns (rings found?, best G or None, its match score)."""
+    mask = red_green_mask(img, red_ranges)
+    candidates = find_ring_candidates(mask)
+    # Each candidate could be the double ring or the triple ring (e.g. when a dart breaks the
+    # double ring). Try both, keep the fit whose edges match the photo best.
+    best_G, best_score = None, 0.0
+    for ellipse in candidates:
+        center = find_bull(mask, ellipse)
+        G0 = initial_homography(ellipse, center)
+        for name in ("double_out", "triple_out"):
+            G = np.diag([RINGS[name], RINGS[name], 1.0]) @ G0
+            try:
+                G = refine(lab, G)
+            except (RuntimeError, np.linalg.LinAlgError):
+                continue
+            contrast = colour_contrast(lab, G)
+            s = fit_score(lab, G) if contrast > 5.0 else 0.0
+            if s > best_score:
+                best_G, best_score = G, s
+                log(f"coarse{note}: ellipse at ({ellipse[0][0]:.0f}, {ellipse[0][1]:.0f}) "
+                    f"{ellipse[1][0]:.0f}x{ellipse[1][1]:.0f} px as {name}: "
+                    f"match {s:.0%}, colour contrast {contrast:.0f}")
+            if best_score > 0.75:
+                break
+        if best_score > 0.75:
+            break
+    return bool(candidates), best_G, best_score
+
+
+CAMERA_MOVED_PX = 12.0      # board outline shifted more than this between calibrations = camera moved
+
+
+def camera_moved(old, new):
+    """How far (px) the board moved in the picture between two calibrations: the bull and the
+    double-ring outline, so a different 20 (same board, only turned) is no move. 0.0 when there
+    is no old one, the picture size changed, or it moved less than CAMERA_MOVED_PX."""
+    if old is None or new is None or tuple(old.image_size) != tuple(new.image_size):
+        return 0.0
+    ring = board.circle_points(RINGS["double_out"], 720)
+    a = apply_h(old.G_inv, ring)
+    b = apply_h(new.G_inv, ring)
+    bull = np.linalg.norm(apply_h(old.G_inv, [[0.0, 0.0]])[0] - apply_h(new.G_inv, [[0.0, 0.0]])[0])
+    d = np.sqrt(((b[:, None, :] - a[None, :, :]) ** 2).sum(axis=2)).min(axis=1).max()
+    moved = float(max(bull, d))
+    return moved if moved > CAMERA_MOVED_PX else 0.0
+
+
+def _image_angle(cal, angle_deg, r=0.6):
+    """Image direction (radians, from the bull) and pixel of the board point at angle_deg, radius r."""
+    a = math.radians(angle_deg)
+    p, c = cal.to_image([[r * math.sin(a), -r * math.cos(a)], [0.0, 0.0]])
+    return math.atan2(p[1] - c[1], p[0] - c[0]), (float(p[0]), float(p[1]))
+
+
+def _carry_twenty(previous, calib):
+    """Image point in the sector of the new (not yet oriented) calibration that lies in the
+    same direction from the bull, as seen by the camera, as the 20 of `previous`. The same
+    point as before when nothing moved; follows the board when the camera was shifted."""
+    want, _ = _image_angle(previous, 0.0)
+    best = None
+    for k in range(20):
+        ang, pt = _image_angle(calib, 18.0 * k)
+        d = abs((ang - want + math.pi) % (2 * math.pi) - math.pi)
+        if best is None or d < best[0]:
+            best = (d, pt)
+    return best[1]
 
 
 # ----------------------------------------------------------------------------

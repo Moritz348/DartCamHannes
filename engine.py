@@ -27,7 +27,7 @@ import time
 import traceback
 
 import tuning
-from calibration import Calibration, calibrate, calibration_file
+from calibration import Calibration, calibrate, calibration_file, camera_moved
 from camera import open_source
 from detection import DartDetector
 from watcher import ThrowWatcher
@@ -279,9 +279,24 @@ class DartEngine:
             _, cam, cal = cmd
             s = self.slot(cam)
             if s is not None:
+                old = s.detector.calib
                 s.detector.calib = cal
                 if cam in self.watcher.views and frames.get(cam) is not None:
-                    self.watcher.reset({cam: frames[cam]})
+                    moved = camera_moved(old, cal)
+                    if moved:
+                        # the empty-board picture shows the old view: every "vs. empty board"
+                        # would be huge, a takeout could be scored as a dart (laptop 15.12. #006).
+                        # No dart of this turn on the board -> this picture is the empty board;
+                        # else forget it, the next takeout learns it again.
+                        empty = self.watcher.turn_darts == 0     # None = unknown
+                        self.watcher.reset({cam: frames[cam]}, empty=empty)
+                        if not empty:       # after reset(), which fills a missing one with this picture
+                            self.watcher.views[cam].empty = None
+                        self._log("info", f"Cam {cam + 1}: the camera moved {moved:.0f} px since the last "
+                                          f"calibration - empty-board picture "
+                                          f"{'taken new' if empty else 'forgotten until the next takeout'}")
+                    else:
+                        self.watcher.reset({cam: frames[cam]})
         elif cmd[0] == "reset":
             self.watcher.reset(frames, empty=cmd[1])
         elif cmd[0] == "check":
