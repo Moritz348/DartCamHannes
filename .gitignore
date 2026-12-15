@@ -1,0 +1,29 @@
+# ---- own settings of this PC (never on GitHub; updater.py never touches them either)
+settings.json
+tuning.json
+calibration.json
+calibration_cam*.json
+installed_version.json
+
+# ---- games and photos (later: on the Proxmox server)
+history.db
+history.db-*
+throwlog/
+samples/
+dataset/images/
+dataset/labels.json
+dataset/cam*/
+dataset/tipnet_new.pt
+
+# ---- voice packs: only the two included ones go on GitHub
+sounds/*
+!sounds/Ryan/
+!sounds/Christoph/
+
+# ---- Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.update-part
+.idea/

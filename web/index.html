@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111318">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Dart Scorer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="bar">
+  <button id="back" class="btn small hidden" aria-label="Back">←</button>
+  <h1 id="title">🎯 Dart Scorer</h1>
+  <span id="sub" class="sub"></span>
+  <div class="actions" id="baractions"></div>
+  <span id="conn" title="connection to the game"></span>
+</header>
+
+<main>
+  <!-- main menu -->
+  <section class="view" id="v-menu"><div class="wrap">
+    <div class="hero"><h2>🎯 Dart Scorer</h2><p>Throw – the cameras do the counting.</p></div>
+    <div class="resume hidden" id="resume"><span id="resume-text"></span>
+      <button class="btn primary small" id="resume-btn">Continue ▶</button></div>
+    <div class="tiles">
+      <button class="tile big" style="--tile: var(--accent)" data-go="modes:game"><span class="ic">🎯</span><b>Play</b>
+        <small>X01 · Cricket · Around the Clock · Shanghai</small></button>
+      <button class="tile big" style="--tile: var(--blue)" data-go="modes:training"><span class="ic">🏹</span><b>Training</b>
+        <small>Doubles · Bob's 27 · 100 darts · Checkouts</small></button>
+    </div>
+    <div class="tiles three">
+      <button class="tile" style="--tile: var(--gold)" data-go="stats"><span class="ic">📊</span><b>Statistics</b>
+        <small>Every game · players · records</small></button>
+      <button class="tile" style="--tile: var(--cyan)" data-go="players"><span class="ic">👥</span><b>Players</b>
+        <small>Names and throwing order</small></button>
+      <button class="tile" style="--tile: #b39ddb" data-go="settings"><span class="ic">⚙</span><b>Settings</b>
+        <small>Cameras · sound &amp; caller · web</small></button>
+    </div>
+    <p class="foot">Only the debug view (camera pictures, calibration, F12) is on the PC.</p>
+  </div></section>
+
+  <!-- mode select (Play / Training) -->
+  <section class="view" id="v-modes"><div class="wrap">
+    <div class="modes">
+      <div class="mlist" id="mlist"></div>
+      <div class="opts" id="opts"></div>
+    </div>
+  </div></section>
+
+  <!-- the running game (every mode) -->
+  <section class="view" id="v-game">
+    <div class="game">
+      <div class="boardbox"><svg id="board" viewBox="-1.22 -1.22 2.44 2.44" aria-label="dartboard"></svg></div>
+      <div class="side">
+        <div class="cards" id="cards"></div>
+        <div class="cricket hidden" id="cricket"></div>
+        <div class="turn">
+          <div class="tt" id="tt"></div>
+          <div class="darts" id="darts"></div>
+          <div class="total" id="total"></div>
+          <div class="hint" id="hint"></div>
+        </div>
+        <div class="finished-bar hidden" id="finbar">
+          <button class="btn primary" id="rematch">↻ Rematch</button>
+          <button class="btn blue" id="tosummary">📊 Summary</button>
+        </div>
+        <div class="buttons">
+          <button class="btn" data-act="undo">↶ Undo</button>
+          <button class="btn" data-act="miss">Miss</button>
+          <button class="btn blue" data-act="next">Next player ▶</button>
+        </div>
+        <div class="status" id="status"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- training summary / any session: heatmap + numbers -->
+  <section class="view" id="v-summary"><div class="wrap">
+    <div class="sum">
+      <div>
+        <div class="seg hidden" id="heatsel" style="margin-bottom:10px"></div>
+        <div class="heat" id="heat"><svg id="heatboard" viewBox="-1.22 -1.22 2.44 2.44"></svg><img id="heatimg" alt="heatmap">
+          <div class="wait" id="heatwait">drawing the heatmap…</div></div>
+      </div>
+      <div>
+        <div class="scards">
+          <div class="scard" data-tip="Number of darts in the selection above that were located on the board."><b id="s-count">–</b><small>darts thrown</small></div>
+          <div class="scard" data-tip="Share of darts that hit their target field (a plain number such as 20 counts single, double and triple). Only for modes that give a target, not plain X01."><b id="s-rate">–</b><small>hit rate</small></div>
+          <div class="scard" data-tip="Grouping: the average distance of the darts from their own mean landing point (RMS, 1 sigma). Smaller means tighter, more consistent throws, whatever the aim."><b id="s-spread">–</b><small>spread (grouping)</small></div>
+          <div class="scard" data-tip="Systematic aim error: how far, and in which direction, the average dart lands from the centre of its target. The arrow on the board and in the compass shows the direction. Needs a target."><b id="s-off">–</b><small id="s-offtext">average offset</small>
+            <svg viewBox="-1 -1 2 2" id="compass"></svg></div>
+        </div>
+        <div class="scards" id="xcards" style="margin-top:10px"></div>
+        <div class="label">Per target</div>
+        <div class="trows" id="trows"></div>
+        <div class="sbtns">
+          <button class="btn primary big" id="again">↻ Again</button>
+          <button class="btn big" data-go="menu">Menu</button>
+          <a class="btn big" id="savepng" download="heatmap.png" href="#">Save PNG</a>
+        </div>
+      </div>
+    </div>
+    <div id="rounds"></div>
+  </div></section>
+
+  <!-- statistics: every game in history.db on the PC -->
+  <section class="view" id="v-stats"><div class="wrap" id="statsbox"></div></section>
+
+  <!-- settings: cameras, web view, sound & caller -->
+  <section class="view" id="v-settings"><div class="wrap" style="max-width:760px" id="setbox"></div></section>
+
+  <!-- players -->
+  <section class="view" id="v-players"><div class="wrap" style="max-width:560px">
+    <div class="label">Saved players</div><p class="order">Names are saved for good. On the mode screen you search them by typing.</p>
+    <div id="plist"></div>
+    <button class="btn" id="padd">＋ Add player</button>
+    <div class="err" id="perr"></div>
+    <button class="btn primary big" style="width:100%" id="psave">Save</button>
+  </div></section>
+</main>
+
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
