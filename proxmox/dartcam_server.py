@@ -7,7 +7,16 @@ Every PC that plays sends its data here (cloudsync.py in the game):
     <DATA>/<pc>/versions/history-YYYY-MM-DD.db one copy per day (older states, in case of a mistake)
     <DATA>/<pc>/throwlog/...                   the photos (throwlog/, throwlog/cam2, reports, ...)
 
-HTTP API (every request needs  Authorization: Bearer <token>):
+Web page: http://<server>:8765/ (log in once with the access key; a cookie keeps it) - status, the PCs,
+storage, "Check GitHub now", the statistics of all PCs, problem reports, a backup of all games.
+The page (proxmox/admin.html) and the statistics code (history.py) come from the game copy, so they are
+always the newest version without restarting this program.
+
+HTTP API (every request needs  Authorization: Bearer <token>, or the web page's cookie):
+    GET  /api/status                    server, game copy, disk, every PC (last sync, version, games, photos)
+    POST /api/refresh                   ask GitHub now (and update this program if it changed)
+    GET  /api/stats[?scope=&mode=]      leaderboard + games of all PCs   GET /api/stats/player?name=..
+    GET  /api/reports                   every problem report             GET /api/backup  all history.db as zip
     GET  /api/ping                      -> {"ok": true, "server": "dartcam", "version": .., "free_gb": ..}
     GET  /api/list/<pc>                 -> {"files": {"throwlog/x.jpg": size, ...}}
     GET  /api/pcs                       -> {"pcs": {pc: {"size", "mtime"}}} - PCs with a history.db
@@ -33,10 +42,16 @@ Settings (environment, /etc/dartcam/server.env in the container):
 
     python3 dartcam_server.py           run (systemd: dartcam.service)
 """
+import hmac
+import http.cookies
+import importlib.util
+import io
 import json
+import mimetypes
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import threading
 import time
@@ -45,7 +60,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "4"
+VERSION = "5"
 TOKEN = os.environ.get("DARTCAM_TOKEN", "").strip()
 DATA = os.path.abspath(os.environ.get("DARTCAM_DATA", "/opt/dartcam/data"))
 PORT = int(os.environ.get("DARTCAM_PORT", "8765"))
@@ -53,6 +68,7 @@ REPO = os.environ.get("DARTCAM_REPO", "Moritz348/DartCamHannes").strip()
 UPDATE_DIR = os.path.abspath(os.environ.get("DARTCAM_UPDATE", "/opt/dartcam/update"))
 UPDATE_EVERY = int(os.environ.get("DARTCAM_UPDATE_EVERY", "1800"))
 SELF_UPDATE = os.environ.get("DARTCAM_SELF_UPDATE", "1").strip() != "0"
+STARTED = time.time()
 UA = {"User-Agent": "dartcam-server", "Accept": "application/vnd.github+json"}
 
 
@@ -163,6 +179,273 @@ def safe_path(pc, rel):
     return path if path.startswith(root + os.sep) else None
 
 
+# ----------------------------------------------------------------------------- files from the game copy
+def game_file(rel):
+    """A file of the game copy (game.zip from GitHub), e.g. "history.py" or "proxmox/admin.html", as bytes.
+    A file next to this program wins (the developer's copy runs from the repo). None = not there."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.path.basename(rel))
+    if rel.startswith("proxmox/") and os.path.isfile(here):
+        with open(here, "rb") as f:
+            return f.read()
+    try:
+        with zipfile.ZipFile(os.path.join(UPDATE_DIR, "game.zip")) as z:
+            for n in z.namelist():
+                if n.count("/") == rel.count("/") + 1 and n.split("/", 1)[1] == rel:
+                    return z.read(n)
+    except (OSError, zipfile.BadZipFile):
+        pass
+    return None
+
+
+# ----------------------------------------------------------------------------- the PCs
+SEEN = {}                        # pc -> {"version", "seen", "addr"} (also in <DATA>/<pc>/client.json)
+SEEN_LOCK = threading.Lock()
+
+
+def note_client(handler):
+    """Remember which PC talked to us, when, and which game version it runs (headers from cloudsync.py)."""
+    pc = handler.headers.get("X-DartCam-PC", "")
+    if not PC_RE.match(pc or "") or pc in (".", ".."):
+        return
+    info = {"version": handler.headers.get("X-DartCam-Version", "")[:64], "seen": time.time(),
+            "addr": handler.client_address[0]}
+    with SEEN_LOCK:
+        old = SEEN.get(pc) or {}
+        SEEN[pc] = info
+        if old.get("version") == info["version"] and info["seen"] - old.get("written", 0) < 60:
+            info["written"] = old.get("written", 0)
+            return
+        info["written"] = info["seen"]
+    try:
+        os.makedirs(os.path.join(DATA, pc), exist_ok=True)
+        with open(os.path.join(DATA, pc, "client.json"), "w", encoding="utf-8") as f:
+            json.dump({k: v for k, v in info.items() if k != "written"}, f)
+    except OSError:
+        pass
+
+
+def pc_names():
+    try:
+        return sorted(n for n in os.listdir(DATA) if PC_RE.match(n) and os.path.isdir(os.path.join(DATA, n)))
+    except OSError:
+        return []
+
+
+def pc_summary(pc):
+    root = os.path.join(DATA, pc)
+    out = {"name": pc, "photos": 0, "photo_bytes": 0, "reports": 0, "bytes": 0, "last_upload": None,
+           "db_bytes": None, "games": None, "version": None, "seen": None, "addr": None}
+    reports = set()
+    for dirpath, _, names in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root).replace(os.sep, "/")
+        for n in names:
+            try:
+                st = os.stat(os.path.join(dirpath, n))
+            except OSError:
+                continue
+            out["bytes"] += st.st_size
+            if n == "client.json" or n.endswith(".part"):
+                continue
+            out["last_upload"] = max(out["last_upload"] or 0, st.st_mtime)
+            if rel_dir.startswith("throwlog/reports/"):
+                reports.add(rel_dir.split("/")[2])
+            elif rel_dir == "throwlog" or rel_dir.startswith("throwlog/"):
+                out["photos"] += 1
+                out["photo_bytes"] += st.st_size
+    out["reports"] = len(reports)
+    db = os.path.join(root, "history.db")
+    if os.path.isfile(db):
+        out["db_bytes"] = os.path.getsize(db)
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            try:
+                cols = {r[1] for r in con.execute("PRAGMA table_info(games)")}
+                out["games"] = con.execute("SELECT COUNT(*) FROM games" +
+                                           (" WHERE origin IS NULL" if "origin" in cols else "")).fetchone()[0]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            pass
+    c = SEEN.get(pc)
+    if c is None:
+        try:
+            with open(os.path.join(root, "client.json"), "r", encoding="utf-8") as f:
+                c = json.load(f)
+        except (OSError, ValueError):
+            c = {}
+    out.update(version=c.get("version") or None, seen=c.get("seen"), addr=c.get("addr"))
+    return out
+
+
+_STATUS = {"at": 0, "pcs": []}
+
+
+def status():
+    if time.time() - _STATUS["at"] > 15:                # walking the photo folders: at most every 15 s
+        _STATUS.update(at=time.time(), pcs=[pc_summary(p) for p in pc_names()])
+    du = shutil.disk_usage(DATA)
+    info = MIRROR.info() or {}
+    return {"server": {"version": VERSION, "started": STARTED, "now": time.time(), "repo": REPO,
+                       "self_update": SELF_UPDATE, "update_pending": server_update_available()},
+            "game": {"version": info.get("version"), "date": info.get("date"), "time": info.get("time"),
+                     "message": info.get("message"), "fetched": info.get("fetched"),
+                     "last_check": MIRROR.last_try or None, "error": MIRROR.error},
+            "disk": {"total": du.total, "used": du.used, "free": du.free,
+                     "data": sum(p["bytes"] for p in _STATUS["pcs"])},
+            "pcs": _STATUS["pcs"]}
+
+
+def reports():
+    """Every problem report of every PC, newest first: [{pc, stamp, note, files}]."""
+    out = []
+    for pc in pc_names():
+        base = os.path.join(DATA, pc, "throwlog", "reports")
+        try:
+            stamps = os.listdir(base)
+        except OSError:
+            continue
+        for stamp in stamps:
+            folder = os.path.join(base, stamp)
+            if not os.path.isdir(folder):
+                continue
+            files = sorted(n for n in os.listdir(folder) if not n.endswith(".part"))
+            note = ""
+            try:
+                with open(os.path.join(folder, "report.txt"), "r", encoding="utf-8", errors="replace") as f:
+                    for line in [next(f, "") for _ in range(8)]:
+                        if line.startswith("Note:"):
+                            note = line[5:].strip()
+                            break
+            except OSError:
+                pass
+            out.append({"pc": pc, "stamp": stamp, "note": note, "files": files})
+    return sorted(out, key=lambda r: r["stamp"], reverse=True)
+
+
+def backup_zip():
+    """All games databases (history.db of every PC) as one zip."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for pc in pc_names():
+            db = os.path.join(DATA, pc, "history.db")
+            if os.path.isfile(db):
+                z.write(db, f"{pc}/history.db")
+    return buf.getvalue()
+
+
+# ----------------------------------------------------------------------------- statistics of all PCs
+class Stats:
+    """The games of all PCs in one database (<UPDATE>/combined.db), read with the game's own history.py
+    (from the game copy, so the numbers are the same as in the game)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.mod = None
+        self.code = None
+        self.db = None
+        self.seen = {}
+
+    def _module(self):
+        code = game_file("history.py")
+        if code is None:
+            raise RuntimeError("no game copy yet - the server has not reached GitHub")
+        if code != self.code:                       # new history.py: load it and build the database again
+            lib = os.path.join(UPDATE_DIR, "lib")
+            os.makedirs(lib, exist_ok=True)
+            path = os.path.join(lib, "dc_history.py")
+            with open(path, "wb") as f:
+                f.write(code)
+            spec = importlib.util.spec_from_file_location("dc_history", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if self.db is not None:
+                self.db.close()
+            combined = os.path.join(UPDATE_DIR, "combined.db")
+            for f in (combined, combined + "-journal"):
+                if os.path.exists(f):
+                    os.remove(f)
+            self.mod, self.code, self.db, self.seen = mod, code, mod.History(combined), {}
+        return self.mod
+
+    def get(self):
+        """(history module, History with every PC's games) - brought up to date first."""
+        with self.lock:
+            mod = self._module()
+            pcs = {}
+            for pc in pc_names():
+                db = os.path.join(DATA, pc, "history.db")
+                if os.path.isfile(db):
+                    st = os.stat(db)
+                    pcs[pc] = (st.st_size, st.st_mtime_ns)
+            for pc in set(self.seen) - set(pcs):          # a PC folder that is gone
+                with self.db.lock, self.db.con:
+                    self.db.con.execute("DELETE FROM games WHERE origin = ?", (pc,))
+                self.seen.pop(pc)
+            for pc, key in pcs.items():
+                if self.seen.get(pc) != key:
+                    self.db.import_remote(os.path.join(DATA, pc, "history.db"), pc, "(server)")
+                    self.seen[pc] = key
+            return mod, self.db
+
+
+STATS = Stats()
+
+
+def _lean_game(g):
+    g = dict(g)
+    g.pop("state", None)
+    g.pop("options", None)
+    g["players"] = [{k: p.get(k) for k in ("name", "won", "main", "darts")} for p in g.get("players", [])]
+    return g
+
+
+def stats_overview(scope, mode):
+    mod, db = STATS.get()
+    board = []
+    for s in db.leaderboard(scope=scope, mode=mode or None):
+        s = {k: v for k, v in s.items() if k not in ("recent", "throws", "trend")}
+        board.append(s)
+    return {"scopes": [[k, v[0]] for k, v in mod.SCOPES.items()],
+            "modes": [list(m) for m in db.modes_played()],
+            "leaderboard": board, "total": len(db.games()),
+            "games": [_lean_game(g) for g in db.games(mode=mode or None, scope=scope, limit=40)]}
+
+
+def stats_player(name, scope, mode):
+    _, db = STATS.get()
+    s = db.player_stats(name, mode=mode or None, scope=scope, with_throws=False)
+    s["recent"] = [_lean_game(g) for g in (s.get("recent") or [])[:15]]
+    return s
+
+
+# ----------------------------------------------------------------------------- HTTP
+LOGIN_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>DartCam server</title>
+<style>body{background:#111318;color:#eef1f5;font:16px system-ui,sans-serif;display:flex;min-height:100vh;
+align-items:center;justify-content:center;margin:0}form{background:#181b21;padding:28px;border-radius:16px;
+width:min(360px,90vw)}h1{font-size:20px;margin:0 0 6px}p{color:#8b93a1;font-size:14px;margin:0 0 16px}
+input{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #2f3540;
+background:#21252c;color:#eef1f5;font-size:16px}button{margin-top:12px;width:100%;padding:12px;border:0;
+border-radius:10px;background:#4caf50;color:#fff;font-size:16px;font-weight:600}.err{color:#ef5350}</style>
+</head><body><form method="post" action="/login"><h1>🎯 DartCam server</h1>
+<p>Log in with the access key (DartCam: Settings → Server).</p>%ERR%
+<input type="password" name="key" placeholder="Access key" autofocus>
+<button>Log in</button></form></body></html>"""
+
+
+def server_update_available():
+    """The game copy has another dartcam_server.py than the one running."""
+    new = None
+    try:
+        with zipfile.ZipFile(os.path.join(UPDATE_DIR, "game.zip")) as z:
+            names = [n for n in z.namelist() if n.endswith("/proxmox/dartcam_server.py") and n.count("/") == 2]
+            new = z.read(names[0]) if names else None
+        with open(os.path.abspath(__file__), "rb") as f:
+            return new is not None and f.read() != new
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "dartcam/" + VERSION
     protocol_version = "HTTP/1.1"
@@ -170,16 +453,35 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):            # one short line per request into the journal
         sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, code, obj=None, body=None, ctype="application/json"):
-        data = body if body is not None else json.dumps(obj if obj is not None else {}).encode()
+    def _send(self, code, obj=None, body=None, ctype="application/json", headers=()):
+        data = body if body is not None else json.dumps(obj if obj is not None else {}, default=str).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in headers:
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
 
+    def _authed(self):
+        """Access key as 'Authorization: Bearer <key>' (the game) or as the cookie of the web page."""
+        if not TOKEN:
+            return False
+        auth = self.headers.get("Authorization", "")
+        if auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].encode(), TOKEN.encode()):
+            return True
+        jar = http.cookies.SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie", ""))
+        except http.cookies.CookieError:
+            return False
+        c = jar.get("dartcam")
+        return c is not None and hmac.compare_digest(c.value.encode(), TOKEN.encode())
+
     def _auth(self):
-        if TOKEN and self.headers.get("Authorization", "") == "Bearer " + TOKEN:
+        if self._authed():
+            note_client(self)
             return True
         self._send(401, {"error": "wrong or missing access key"})
         return False
@@ -190,19 +492,81 @@ class Handler(BaseHTTPRequestHandler):
             return None, None, None
         return parts[1], (parts[2] if len(parts) > 2 else None), "/".join(parts[3:])
 
+    def _query(self, key, default=""):
+        return (parse_qs(urlparse(self.path).query).get(key) or [default])[0]
+
+    def _page(self):
+        path = urlparse(self.path).path
+        if path == "/logout":
+            return self._send(303, body=b"", ctype="text/plain", headers=[
+                ("Location", "/"), ("Set-Cookie", "dartcam=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")])
+        if not self._authed():
+            return self._send(200, body=LOGIN_PAGE.replace("%ERR%", "").encode(), ctype="text/html; charset=utf-8")
+        html = game_file("proxmox/admin.html")
+        if html is None:
+            html = b"<h1>DartCam server</h1><p>The page comes with the game copy from GitHub - not there yet.</p>"
+        return self._send(200, body=html, ctype="text/html; charset=utf-8")
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/login":
+            try:
+                n = min(int(self.headers.get("Content-Length", "0")), 4096)
+            except ValueError:
+                n = 0
+            key = (parse_qs(self.rfile.read(n).decode("utf-8", "replace")).get("key") or [""])[0].strip()
+            if TOKEN and hmac.compare_digest(key.encode(), TOKEN.encode()):
+                return self._send(303, body=b"", ctype="text/plain", headers=[
+                    ("Location", "/"),
+                    ("Set-Cookie", f"dartcam={TOKEN}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Strict")])
+            time.sleep(1)                                # slows down guessing
+            page = LOGIN_PAGE.replace("%ERR%", '<p class="err">Wrong access key.</p>')
+            return self._send(200, body=page.encode(), ctype="text/html; charset=utf-8")
+        if not self._auth():
+            return
+        what, _, _ = self._route()
+        if what == "refresh":                          # web page: "Check GitHub now"
+            new = MIRROR.refresh(min_age=0)
+            restart = MIRROR.error is None and SELF_UPDATE and server_update_available()
+            if restart:
+                threading.Timer(3, self_update).start()     # after this answer has gone out
+            return self._send(200, {"new": new, "error": MIRROR.error, "restart": restart,
+                                    "game": MIRROR.info()})
+        self._send(404, {"error": "unknown request"})
+
     def do_GET(self):
+        if not urlparse(self.path).path.startswith("/api/"):
+            return self._page()
         if not self._auth():
             return
         what, pc, rel = self._route()
+        try:
+            return self._api_get(what, pc, rel)
+        except Exception as e:                          # a broken database etc.: an answer, not a dead request
+            return self._send(500, {"error": f"{type(e).__name__}: {e}"})
+
+    def _api_get(self, what, pc, rel):
         if what == "ping":
             free = shutil.disk_usage(DATA).free / 1e9
             return self._send(200, {"ok": True, "server": "dartcam", "version": VERSION, "free_gb": round(free, 1)})
+        if what == "status":
+            return self._send(200, status())
+        if what == "reports":
+            return self._send(200, {"reports": reports()})
+        if what == "stats" and pc in (None, "overview"):
+            return self._send(200, stats_overview(self._query("scope", "all"), self._query("mode")))
+        if what == "stats" and pc == "player":
+            return self._send(200, stats_player(self._query("name"), self._query("scope", "all"),
+                                                self._query("mode")))
+        if what == "backup":
+            return self._send(200, body=backup_zip(), ctype="application/zip", headers=[
+                ("Content-Disposition", f'attachment; filename="dartcam-games-{time.strftime("%Y%m%d")}.zip"')])
         if what == "list" and pc and PC_RE.match(pc):
             root = os.path.join(DATA, pc)
             files = {}
             for dirpath, _, names in os.walk(root):
                 for n in names:
-                    if n.endswith(".part"):
+                    if n.endswith(".part") or n == "client.json":
                         continue
                     full = os.path.join(dirpath, n)
                     try:
@@ -212,14 +576,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"files": files})
         if what == "pcs":                        # every PC with a games database (shared statistics)
             pcs = {}
-            for name in sorted(os.listdir(DATA)):
+            for name in pc_names():
                 db = os.path.join(DATA, name, "history.db")
-                if PC_RE.match(name) and os.path.isfile(db):
+                if os.path.isfile(db):
                     st = os.stat(db)
                     pcs[name] = {"size": st.st_size, "mtime": st.st_mtime_ns}
             return self._send(200, {"pcs": pcs})
         if what == "update" and pc is None:
-            if parse_qs(urlparse(self.path).query).get("refresh") == ["1"] and MIRROR.refresh():
+            if self._query("refresh") == "1" and MIRROR.refresh():
                 threading.Timer(5, self_update).start()     # after this answer has gone out
             info = MIRROR.info()
             if info is None:
@@ -246,8 +610,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "bad path"})
             if not os.path.isfile(path):
                 return self._send(404, {"error": "not found"})
+            ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+            if ctype.startswith("text/"):
+                ctype += "; charset=utf-8"
             with open(path, "rb") as f:
-                return self._send(200, body=f.read(), ctype="application/octet-stream")
+                return self._send(200, body=f.read(), ctype=ctype)
         self._send(404, {"error": "unknown request"})
 
     def do_PUT(self):

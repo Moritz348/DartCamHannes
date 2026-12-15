@@ -46,6 +46,14 @@ In DartCam: **Settings → Server (Proxmox)** → paste the address(es) and the 
 **Save**. Leave *This PC* empty. Away from home the PC also needs [Tailscale](https://tailscale.com/download)
 (same account).
 
+### Server web page
+
+Open `http://<server address>:8765` in any browser (phone too) – or in DartCam: Settings → Server →
+*Open server page* (puts the access key in the clipboard for the one-time login). It shows the status, every PC
+(last sync, game version, games, photos, space), the free disk space, a **Check GitHub now** button, the
+statistics of all PCs together (click a player; `#player=Name` links straight to one), the last games, the
+problem reports with their pictures and a backup download of all games.
+
 ### 4. Cameras
 
 Settings → Cameras: the camera address (e.g. `http://192.168.0.126:8080/video`). In a game press **F12** and
@@ -168,6 +176,7 @@ is opened again, which makes it live. Settings: `lag_wait`, `lag_change`, `lag_l
 | `install.ps1` | installs the game on a Windows PC from GitHub |
 | `proxmox/dartcam-lxc.sh` | creates the server container on Proxmox (Tailscale + server) |
 | `proxmox/dartcam_server.py` | the storage + update server in that container |
+| `proxmox/admin.html` | the server's web page (the server takes it from the game copy) |
 
 ## Data
 

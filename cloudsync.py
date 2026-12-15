@@ -44,6 +44,40 @@ class SyncError(Exception):
 DEFAULT_PORT = 8765
 
 
+_VERSION = None
+
+
+def client_version():
+    """The game version running here (commit id): installed_version.json, or the git HEAD of a developer
+    copy. "" = unknown. Sent to the server, which shows it on its web page."""
+    global _VERSION
+    if _VERSION is None:
+        _VERSION = ""
+        try:
+            with open(os.path.join(HERE, "installed_version.json"), "r", encoding="utf-8") as f:
+                _VERSION = str(json.load(f).get("version") or "")
+        except (OSError, ValueError, AttributeError):
+            pass
+        if not _VERSION:
+            try:
+                git = os.path.join(HERE, ".git")
+                with open(os.path.join(git, "HEAD"), "r", encoding="utf-8") as f:
+                    head = f.read().strip()
+                if head.startswith("ref: "):
+                    ref = head[5:]
+                    path = os.path.join(git, *ref.split("/"))
+                    if os.path.exists(path):
+                        with open(path, "r", encoding="utf-8") as f:
+                            head = f.read().strip()
+                    else:                                   # packed refs
+                        with open(os.path.join(git, "packed-refs"), "r", encoding="utf-8") as f:
+                            head = next((ln.split()[0] for ln in f if ln.strip().endswith(" " + ref)), "")
+                _VERSION = head if len(head) == 40 else ""
+            except (OSError, StopIteration):
+                pass
+    return _VERSION
+
+
 def default_pc_name():
     return "".join(c if c.isalnum() or c in "-_" else "-" for c in socket.gethostname())[:64] or "pc"
 
@@ -90,7 +124,9 @@ class Client:
         for i, base in enumerate(order):
             req = urllib.request.Request(base + path, data=data, method=method,
                                          headers={"Authorization": "Bearer " + self.token,
-                                                  "Content-Type": "application/octet-stream"})
+                                                  "Content-Type": "application/octet-stream",
+                                                  "X-DartCam-PC": self.pc,               # the server's web page
+                                                  "X-DartCam-Version": client_version()})  # shows them
             try:
                 # an address that does not answer quickly: try the next one (only the last one waits long)
                 t = timeout if i == len(order) - 1 else min(timeout, 6)

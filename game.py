@@ -1964,6 +1964,7 @@ class DartApp:
         row = ctk.CTkFrame(panel, fg_color="transparent")
         row.pack(anchor="w", padx=24, pady=(6, 0), fill="x")
         ghost_button(row, "Test connection", self._server_test, width=150).pack(side="left")
+        ghost_button(row, "Open server page", self._server_page, width=150).pack(side="left", padx=(8, 0))
         self.server_info = ctk.CTkLabel(row, text="", font=(FONT, 13), text_color=DIM, anchor="w", justify="left",
                                         wraplength=480)
         self.server_info.pack(side="left", padx=14)
@@ -2064,6 +2065,23 @@ class DartApp:
         if res.get("deleted"):
             parts.append(f"{res['deleted']} game(s) deleted on another PC")
         self.log("Server: " + " · ".join(parts), "ok")
+
+    def _server_page(self):
+        """The server's web page in the browser; the access key goes into the clipboard for its login."""
+        if cloudsync is None:
+            return
+        v = self._server_values()
+        cl = cloudsync.Client(v["server_url"], v["server_token"], v["pc_name"])
+        if not cl.urls:
+            self.server_info.configure(text="Enter the address first.", text_color=ORANGE)
+            return
+        import webbrowser
+        webbrowser.open(cl.url + "/")
+        if v["server_token"]:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(v["server_token"])
+            self.server_info.configure(text="Opened in the browser – the access key is in the clipboard "
+                                            "(paste it to log in once).", text_color=CYAN)
 
     def _server_test(self):
         if cloudsync is None:
