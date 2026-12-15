@@ -46,6 +46,15 @@ ask DISK_GB     "Disk size in GB (photos: ~1 GB / month)" "32"
 ask RAM_MB      "RAM in MB"                             "512"
 ask CORES       "CPU cores"                             "1"
 ask BRIDGE      "Network bridge"                        "vmbr0"
+ask CT_IP       "IP in your home network (dhcp, or fixed e.g. 192.168.0.50/24)" "dhcp"
+if [[ "$CT_IP" != "dhcp" ]]; then
+    [[ "$CT_IP" == */* ]] || CT_IP="$CT_IP/24"
+    def_gw=$(ip route | awk '/^default/ {print $3; exit}')
+    ask CT_GW   "Gateway (your router)"                 "${def_gw:-192.168.0.1}"
+    NET0="name=eth0,bridge=$BRIDGE,ip=$CT_IP,gw=$CT_GW"
+else
+    NET0="name=eth0,bridge=$BRIDGE,ip=dhcp"
+fi
 if [[ -z "${TS_AUTHKEY+x}" ]]; then
     read -r -s -p "Tailscale auth key (Enter = log in with a link instead): " TS_AUTHKEY </dev/tty || true
     echo
@@ -67,7 +76,7 @@ ok "$TEMPLATE"
 msg "Creating container $CTID ($CT_HOSTNAME)"
 pct create "$CTID" "$TMPL_STORAGE:vztmpl/$TEMPLATE" \
     --hostname "$CT_HOSTNAME" --cores "$CORES" --memory "$RAM_MB" --swap 512 \
-    --rootfs "$CT_STORAGE:$DISK_GB" --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp" \
+    --rootfs "$CT_STORAGE:$DISK_GB" --net0 "$NET0" \
     --unprivileged 1 --features nesting=1 --onboot 1 --tags dartcam \
     --description "DartCam storage server - games + photos. https://github.com/$REPO" >/dev/null
 cat >>"/etc/pve/lxc/$CTID.conf" <<'EOF'
@@ -94,12 +103,13 @@ apt-get install -y -qq curl ca-certificates python3 >/dev/null
 
 echo "==> DartCam server"
 id dartcam &>/dev/null || useradd --system --home /opt/dartcam --shell /usr/sbin/nologin dartcam
-mkdir -p /opt/dartcam/data /etc/dartcam
+mkdir -p /opt/dartcam/data /opt/dartcam/update /etc/dartcam
 curl -fsSL "$RAW/dartcam_server.py" -o /opt/dartcam/dartcam_server.py
 chown -R dartcam:dartcam /opt/dartcam
 if [[ ! -f /etc/dartcam/server.env ]]; then
     TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
-    printf 'DARTCAM_TOKEN=%s\nDARTCAM_DATA=/opt/dartcam/data\nDARTCAM_PORT=8765\n' "$TOKEN" >/etc/dartcam/server.env
+    printf 'DARTCAM_TOKEN=%s\nDARTCAM_DATA=/opt/dartcam/data\nDARTCAM_PORT=8765\nDARTCAM_REPO=%s\n' \
+        "$TOKEN" "$REPO" >/etc/dartcam/server.env
     chmod 600 /etc/dartcam/server.env
 fi
 cat >/etc/systemd/system/dartcam.service <<'EOF'
@@ -144,7 +154,7 @@ fi
 INNER
 pct push "$CTID" "$SETUP" /root/dartcam-setup.sh
 rm -f "$SETUP"
-pct exec "$CTID" -- env RAW="$RAW" CT_HOSTNAME="$CT_HOSTNAME" TS_AUTHKEY="${TS_AUTHKEY:-}" \
+pct exec "$CTID" -- env RAW="$RAW" REPO="$REPO" CT_HOSTNAME="$CT_HOSTNAME" TS_AUTHKEY="${TS_AUTHKEY:-}" \
     bash /root/dartcam-setup.sh
 pct exec "$CTID" -- rm -f /root/dartcam-setup.sh
 
@@ -158,11 +168,12 @@ cat <<EOF
 
 ${c_ok}DartCam storage server is ready${c_off}  (container $CTID, $CT_HOSTNAME)
 
-  In the game: Settings -> Server (Proxmox)
-    Server address:  http://$CT_HOSTNAME:8765        (Tailscale MagicDNS)
-                     http://${TS_IP:-<tailscale ip>}:8765   (Tailscale IP)
-                     http://$LAN_IP:8765          (only in this network)
-    Access key:      $TOKEN
+  In the game: Settings -> Server (Proxmox) - copy these two lines:
+    Address(es):  $CT_HOSTNAME, ${TS_IP:+$TS_IP, }$LAN_IP
+    Access key:   $TOKEN
+
+  ($CT_HOSTNAME / ${TS_IP:-the 100.x IP} = over Tailscale from anywhere, $LAN_IP = at home;
+   the game uses whichever answers. Game updates for the PCs now come from this server too.)
 
   Data:     /opt/dartcam/data/<pc name>/  (history.db, versions/, throwlog/)
   Logs:     pct exec $CTID -- journalctl -u dartcam -f

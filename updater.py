@@ -1,8 +1,11 @@
 """
-updater.py - update the game from GitHub (Settings → Updates, or `python updater.py`).
+updater.py - update the game (Settings → Updates, or `python updater.py`).
 
-The newest commit on the main branch of the GitHub repo is the newest version. An update downloads
-that commit as a zip and replaces the program files with it. No git is needed on the playing PC.
+The newest commit on the main branch of the GitHub repo is the newest version. When a Proxmox server is
+set up (Settings → Server), the update comes from there - the server keeps a copy of that commit
+(proxmox/dartcam_server.py) - and GitHub is only the fallback when the server cannot be reached.
+An update downloads that commit as a zip and replaces the program files with it. No git is needed on the
+playing PC.
 
 Your own files are never written or deleted: settings.json, tuning.json, calibration*.json,
 history.db, throwlog/, samples/, dataset/images/, dataset/labels.json and own voice packs. They are
@@ -97,19 +100,58 @@ def _get(url, timeout=20):
         raise UpdateError(f"no connection to GitHub ({getattr(e, 'reason', e)})") from e
 
 
+def _settings():
+    try:
+        with open(os.path.join(HERE, "settings.json"), "r", encoding="utf-8") as f:
+            s = json.load(f)
+            return s if isinstance(s, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def server_client():
+    """A cloudsync.Client for the Proxmox server of Settings → Server, or None (not set up)."""
+    s = _settings()
+    if not (s.get("server_url") and s.get("server_token")):
+        return None
+    try:
+        import cloudsync
+    except Exception:
+        return None
+    return cloudsync.Client(s["server_url"], s["server_token"], s.get("pc_name"))
+
+
+def _result(sha, stamp, message, source):
+    """stamp: the commit time (ISO, e.g. 2026-12-15T10:00:00Z). A version OLDER than the installed one
+    (a server whose copy is behind) is never offered."""
+    inst = installed()
+    cur, cur_stamp = inst.get("version"), inst.get("time", "")
+    older = bool(stamp and cur_stamp and stamp < cur_stamp)
+    return {"version": sha, "short": sha[:7], "date": (stamp or "")[:10], "time": stamp or "", "message": message,
+            "source": source, "installed": cur, "available": cur != sha and not older, "git": is_git_checkout()}
+
+
 def check():
-    """The newest version on GitHub: {"version", "short", "date", "message", "available", "git"}.
-    Raises UpdateError."""
+    """The newest version: from the Proxmox server (Settings → Server) when there is one, else from
+    GitHub. {"version", "short", "date", "message", "source", "available", "git"}. Raises UpdateError."""
+    server_error = None
+    c = server_client()
+    if c is not None:
+        try:
+            i = c.update_info(refresh=True)
+            return _result(i["version"], i.get("time") or i.get("date", ""), i.get("message", ""), "server")
+        except Exception as e:                   # server off / old server / no copy yet -> GitHub
+            server_error = str(e)
     repo = repo_name()
     if not repo or "/" not in repo:
         raise UpdateError("no GitHub repo set yet (updater.py REPO or settings.json \"update_repo\")")
-    data = json.loads(_get(f"https://api.github.com/repos/{repo}/commits/{BRANCH}"))
-    sha = data["sha"]
+    try:
+        data = json.loads(_get(f"https://api.github.com/repos/{repo}/commits/{BRANCH}"))
+    except UpdateError as e:
+        raise UpdateError(f"server: {server_error}  ·  GitHub: {e}" if server_error else str(e)) from e
     c = data.get("commit", {})
-    cur = installed().get("version")
-    return {"version": sha, "short": sha[:7], "date": (c.get("committer") or {}).get("date", "")[:10],
-            "message": (c.get("message") or "").strip().splitlines()[0] if c.get("message") else "",
-            "installed": cur, "available": cur != sha, "git": is_git_checkout()}
+    return _result(data["sha"], (c.get("committer") or {}).get("date", ""),
+                   (c.get("message") or "").strip().splitlines()[0] if c.get("message") else "", "github")
 
 
 def _sha256(path):
@@ -142,7 +184,15 @@ def update(info=None, progress=print, pip=True):
     info = info or check()
     repo = repo_name()
     progress(f"downloading {info['short']} …")
-    blob = _get(f"https://codeload.github.com/{repo}/zip/{info['version']}", timeout=180)
+    blob = None
+    if info.get("source") == "server":
+        c = server_client()
+        try:
+            blob = c.update_zip() if c is not None else None
+        except Exception:
+            blob = None                          # the server went away in between -> GitHub
+    if blob is None:
+        blob = _get(f"https://codeload.github.com/{repo}/zip/{info['version']}", timeout=180)
     req_file = os.path.join(HERE, "requirements.txt")
     req_before = _sha256(req_file)
 
@@ -184,8 +234,8 @@ def update(info=None, progress=print, pip=True):
             pass
 
     with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"version": info["version"], "date": info.get("date", ""), "message": info.get("message", ""),
-                   "files": sorted(new_files)}, f, indent=1)
+        json.dump({"version": info["version"], "date": info.get("date", ""), "time": info.get("time", ""),
+                   "message": info.get("message", ""), "files": sorted(new_files)}, f, indent=1)
 
     if pip and _sha256(req_file) != req_before and os.path.exists(req_file):
         progress("installing new packages (pip) …")
@@ -208,7 +258,7 @@ def restart():
 if __name__ == "__main__":
     try:
         i = check()
-        print(f"GitHub {repo_name()}: {i['short']} from {i['date']} - {i['message']}")
+        print(f"{i['source']}: {i['short']} from {i['date']} - {i['message']}")
         print(f"installed: {(i['installed'] or 'unknown')[:7]}")
         if "--check" in sys.argv or not i["available"]:
             print("update available" if i["available"] else "up to date")

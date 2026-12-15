@@ -38,33 +38,76 @@ class SyncError(Exception):
     pass
 
 
+DEFAULT_PORT = 8765
+
+
 def default_pc_name():
     return "".join(c if c.isalnum() or c in "-_" else "-" for c in socket.gethostname())[:64] or "pc"
 
 
+def addresses(text):
+    """'dartcam, 192.168.0.50' -> ['http://dartcam:8765', 'http://192.168.0.50:8765'].
+    Several addresses (Tailscale name / IP, the IP in the home network) separated by commas or spaces;
+    http:// and the port 8765 are added when missing."""
+    out = []
+    for a in (text or "").replace(";", ",").replace(" ", ",").split(","):
+        a = a.strip().rstrip("/")
+        if not a:
+            continue
+        if "://" not in a:
+            a = "http://" + a
+        host = a.split("://", 1)[1]
+        if ":" not in host.split("/")[0].rsplit("]", 1)[-1]:
+            a = a.split("://", 1)[0] + "://" + host + f":{DEFAULT_PORT}"
+        if a not in out:
+            out.append(a)
+    return out
+
+
 class Client:
+    """Talks to the server; with several addresses it uses the one that answers (the last good one first)."""
+    _good = {}                               # addresses text -> the address that answered last
+
     def __init__(self, url, token, pc=None):
-        self.url = (url or "").strip().rstrip("/")
+        self.key = (url or "").strip()
+        self.urls = addresses(url)
         self.token = (token or "").strip()
         self.pc = (pc or "").strip() or default_pc_name()
 
-    def _req(self, method, path, data=None, timeout=20):
-        if not self.url.startswith(("http://", "https://")):
-            raise SyncError("the server address has to start with http://")
-        req = urllib.request.Request(self.url + path, data=data, method=method,
-                                     headers={"Authorization": "Bearer " + self.token,
-                                              "Content-Type": "application/octet-stream"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return json.loads(r.read() or b"{}")
-        except urllib.error.HTTPError as e:
-            if e.code == 401:
-                raise SyncError("wrong access key") from e
-            raise SyncError(f"server answered {e.code}") from e
-        except (urllib.error.URLError, OSError) as e:
-            raise SyncError(f"server not reachable ({getattr(e, 'reason', e)})") from e
-        except ValueError as e:
-            raise SyncError("that is not a DartCam server") from e
+    @property
+    def url(self):
+        return Client._good.get(self.key) or (self.urls[0] if self.urls else "")
+
+    def _req(self, method, path, data=None, timeout=20, raw=False):
+        if not self.urls:
+            raise SyncError("no server address")
+        first = self.url
+        order = [first] + [u for u in self.urls if u != first]
+        errors = []
+        for i, base in enumerate(order):
+            req = urllib.request.Request(base + path, data=data, method=method,
+                                         headers={"Authorization": "Bearer " + self.token,
+                                                  "Content-Type": "application/octet-stream"})
+            try:
+                # an address that does not answer quickly: try the next one (only the last one waits long)
+                t = timeout if i == len(order) - 1 else min(timeout, 6)
+                with urllib.request.urlopen(req, timeout=t) as r:
+                    body = r.read()
+                Client._good[self.key] = base
+                return body if raw else json.loads(body or b"{}")
+            except urllib.error.HTTPError as e:
+                if e.code == 401:
+                    raise SyncError("wrong access key") from e
+                try:
+                    msg = json.loads(e.read()).get("error")
+                except Exception:
+                    msg = None
+                raise SyncError(msg or f"server answered {e.code}") from e
+            except (urllib.error.URLError, OSError) as e:
+                errors.append(f"{base}: {getattr(e, 'reason', e)}")
+            except ValueError as e:
+                raise SyncError("that is not a DartCam server") from e
+        raise SyncError("server not reachable (" + "; ".join(errors) + ")")
 
     def ping(self):
         r = self._req("GET", "/api/ping", timeout=8)
@@ -77,6 +120,13 @@ class Client:
 
     def put(self, rel, data):
         return self._req("PUT", f"/api/file/{quote(self.pc)}/{quote(rel)}", data=data, timeout=120)
+
+    def update_info(self, refresh=True):
+        """The game version the server keeps ({"version", "date", "message"})."""
+        return self._req("GET", "/api/update" + ("?refresh=1" if refresh else ""), timeout=40)
+
+    def update_zip(self):
+        return self._req("GET", "/api/update/zip", timeout=300, raw=True)
 
 
 def db_snapshot(path=DB_FILE):

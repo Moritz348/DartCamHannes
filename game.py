@@ -1949,7 +1949,7 @@ class DartApp:
 
         section_label(panel, "Server (Proxmox) – games + photos").pack(anchor="w", padx=24, pady=(24, 6))
         self.server_entries = {}
-        for key, label, hint, show in (("server_url", "Address", "http://dartcam:8765", ""),
+        for key, label, hint, show in (("server_url", "Address(es)", "dartcam, 192.168.0.50", ""),
                                        ("server_token", "Access key", "printed by the setup script", "•"),
                                        ("pc_name", "This PC", cloudsync.default_pc_name() if cloudsync else "", "")):
             row = ctk.CTkFrame(panel, fg_color="transparent")
@@ -1965,12 +1965,14 @@ class DartApp:
         self.server_info = ctk.CTkLabel(row, text="", font=(FONT, 13), text_color=DIM, anchor="w", justify="left",
                                         wraplength=480)
         self.server_info.pack(side="left", padx=14)
-        ctk.CTkLabel(panel, text="Set up the server: proxmox/dartcam-lxc.sh on the Proxmox host (see README). "
-                                 "Empty address = no sync. Everything also stays on this PC.",
+        ctk.CTkLabel(panel, text="Several addresses with commas – the Tailscale name and the IP at home; the one "
+                                 "that answers is used. Set up the server: proxmox/dartcam-lxc.sh on the Proxmox "
+                                 "host (see README). Updates come from the server too. Empty = no server; "
+                                 "everything also stays on this PC.",
                      font=(FONT, 13), text_color=FAINT, justify="left", wraplength=700).pack(anchor="w", padx=24,
                                                                                                pady=(6, 0))
 
-        section_label(panel, "Updates (GitHub)").pack(anchor="w", padx=24, pady=(24, 6))
+        section_label(panel, "Updates (Proxmox server / GitHub)").pack(anchor="w", padx=24, pady=(24, 6))
         row = ctk.CTkFrame(panel, fg_color="transparent")
         row.pack(anchor="w", padx=24, fill="x")
         self.update_btn = ctk.CTkButton(row, text="Check for updates", height=40, width=200, corner_radius=12,
@@ -2053,8 +2055,9 @@ class DartApp:
 
         def work():
             try:
-                r = cloudsync.Client(v["server_url"], v["server_token"], v["pc_name"]).ping()
-                text, color = f"✓ connected – {r.get('free_gb', '?')} GB free on the server", ACCENT
+                cl = cloudsync.Client(v["server_url"], v["server_token"], v["pc_name"])
+                r = cl.ping()
+                text, color = f"✓ connected via {cl.url} – {r.get('free_gb', '?')} GB free on the server", ACCENT
             except Exception as e:
                 text, color = f"⚠ {e}", RED
             self.events.put(("call", lambda: self.server_info.configure(text=text, text_color=color)))
@@ -2068,14 +2071,15 @@ class DartApp:
         if error:
             self._update_msg(f"⚠ {error}", RED)
             return
+        src = "the Proxmox server" if info.get("source") == "server" else "GitHub"
         if info["git"]:
-            self._update_msg(f"GitHub has {info['short']} ({info['date']}). This is a git copy – use git pull.", DIM)
+            self._update_msg(f"{src} has {info['short']} ({info['date']}). This is a git copy – use git pull.", DIM)
         elif info["available"]:
             self._update_state = ("available", info)
             self.update_btn.configure(text="⬇  Install update", fg_color=ACCENT_DARK, hover_color=ACCENT)
-            self._update_msg(f"New: {info['short']} from {info['date']} – {info['message']}", CYAN)
+            self._update_msg(f"New from {src}: {info['short']} from {info['date']} – {info['message']}", CYAN)
         else:
-            self._update_msg(f"Up to date ({info['short']} from {info['date']})", DIM)
+            self._update_msg(f"Up to date ({info['short']} from {info['date']}, checked on {src})", DIM)
 
     def _update_done(self, changed, error):
         self.update_btn.configure(state="normal")
@@ -2125,10 +2129,8 @@ class DartApp:
         except ValueError:
             port = -1
         server = self._server_values()
-        if server["server_url"] and not server["server_url"].startswith(("http://", "https://")):
-            self.settings_error.configure(text="The server address has to start with http:// "
-                                               "(e.g. http://dartcam:8765).")
-            return
+        if server["server_url"] and cloudsync is not None:
+            server["server_url"] = ", ".join(cloudsync.addresses(server["server_url"]))
         self.settings.update(server)            # saved by apply_settings below
         err = self.apply_settings(sources, bool(self.web_var.get()), port, debug=bool(self.debug_var.get()))
         if err:

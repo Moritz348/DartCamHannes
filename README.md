@@ -22,7 +22,11 @@ A git checkout (developer copy) is updated with `git pull` instead.
 It asks a few questions (Enter = default; a Tailscale auth key from
 login.tailscale.com → Settings → Keys, or log in with the printed link), creates a Debian LXC container with
 Tailscale and the DartCam server (`proxmox/dartcam_server.py`, port 8765) and prints the address and the
-access key. Put both into the game: Settings → *Server (Proxmox)* → Test connection → Save. Every 2 minutes
+access key. Put both into the game: Settings → *Server (Proxmox)* → Test connection → Save. Several addresses
+are allowed (commas): the Tailscale name / IP and the IP at home, e.g. `dartcam, 192.168.0.50` – the one that
+answers is used (`http://` and port 8765 are added). Game updates then come from the server as well: it keeps
+a copy of the newest GitHub commit (checked every 30 min and on every "Check for updates"); GitHub is only the
+fallback when the server cannot be reached. Every 2 minutes
 the game sends `history.db` (when it changed) and the new photos of `throwlog/` to
 `/opt/dartcam/data/<PC name>/` in the container (plus one copy of `history.db` per day in `versions/`).
 Everything also stays on the PC; without the server the game works the same. Update the server:
