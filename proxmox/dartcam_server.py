@@ -27,6 +27,9 @@ Settings (environment, /etc/dartcam/server.env in the container):
     DARTCAM_REPO    GitHub repo of the game (default Moritz348/DartCamHannes)
     DARTCAM_UPDATE  folder for the game copy (default /opt/dartcam/update)
     DARTCAM_UPDATE_EVERY  seconds between two GitHub checks (default 1800)
+    DARTCAM_SELF_UPDATE   1 (default): this program updates itself from the game copy (proxmox/dartcam_server.py
+                          in it): the new file must compile, the old one is kept as dartcam_server.py.bak, then
+                          the program exits and systemd starts the new one. 0 = never.
 
     python3 dartcam_server.py           run (systemd: dartcam.service)
 """
@@ -38,16 +41,18 @@ import sys
 import threading
 import time
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "3"
+VERSION = "4"
 TOKEN = os.environ.get("DARTCAM_TOKEN", "").strip()
 DATA = os.path.abspath(os.environ.get("DARTCAM_DATA", "/opt/dartcam/data"))
 PORT = int(os.environ.get("DARTCAM_PORT", "8765"))
 REPO = os.environ.get("DARTCAM_REPO", "Moritz348/DartCamHannes").strip()
 UPDATE_DIR = os.path.abspath(os.environ.get("DARTCAM_UPDATE", "/opt/dartcam/update"))
 UPDATE_EVERY = int(os.environ.get("DARTCAM_UPDATE_EVERY", "1800"))
+SELF_UPDATE = os.environ.get("DARTCAM_SELF_UPDATE", "1").strip() != "0"
 UA = {"User-Agent": "dartcam-server", "Accept": "application/vnd.github+json"}
 
 
@@ -67,10 +72,11 @@ class Mirror:
             return None
 
     def refresh(self, min_age=60):
-        """Ask GitHub for the newest commit and download it if it is new. Never raises."""
+        """Ask GitHub for the newest commit and download it if it is new. True = a new version came.
+        Never raises."""
         with self.lock:
             if time.time() - self.last_try < min_age:
-                return
+                return False
             self.last_try = time.time()
             try:
                 req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/commits/main", headers=UA)
@@ -80,7 +86,7 @@ class Mirror:
                 cur = self.info()
                 if cur and cur.get("version") == sha and os.path.exists(os.path.join(UPDATE_DIR, "game.zip")):
                     self.error = None
-                    return
+                    return False
                 os.makedirs(UPDATE_DIR, exist_ok=True)
                 part = os.path.join(UPDATE_DIR, "game.zip.part")
                 req = urllib.request.Request(f"https://codeload.github.com/{REPO}/zip/{sha}", headers=UA)
@@ -96,14 +102,47 @@ class Mirror:
                     json.dump(info, f)
                 self.error = None
                 print(f"game version {sha[:7]} downloaded from GitHub", flush=True)
+                return True
             except Exception as e:             # no internet, GitHub limit, ... - keep the old copy
                 self.error = str(e)
                 print(f"GitHub check failed: {e}", flush=True)
+                return False
 
     def loop(self):
         while True:
             self.refresh(min_age=0)
+            if self.error is None:               # only a copy that IS the newest version (no downgrade)
+                self_update()
             time.sleep(UPDATE_EVERY)
+
+
+def self_update():
+    """Install proxmox/dartcam_server.py of the game copy over this program when it differs, then exit
+    (systemd: Restart=always starts the new one). Never raises."""
+    if not SELF_UPDATE:
+        return
+    me = os.path.abspath(__file__)
+    try:
+        with zipfile.ZipFile(os.path.join(UPDATE_DIR, "game.zip")) as z:
+            names = [n for n in z.namelist() if n.endswith("/proxmox/dartcam_server.py") and n.count("/") == 2]
+            if not names:
+                return
+            new = z.read(names[0])
+        with open(me, "rb") as f:
+            if f.read() == new:
+                return
+        compile(new, me, "exec")                 # a broken file is never installed
+        with open(me + ".new", "wb") as f:
+            f.write(new)
+        shutil.copyfile(me, me + ".bak")
+        os.replace(me + ".new", me)
+    except Exception as e:
+        print(f"self update failed: {e}", flush=True)
+        return
+    info = MIRROR.info() or {}
+    print(f"server program updated to {str(info.get('version'))[:7]} - restarting "
+          f"(old one: {me}.bak)", flush=True)
+    os._exit(0)
 
 
 MIRROR = Mirror()
@@ -180,8 +219,8 @@ class Handler(BaseHTTPRequestHandler):
                     pcs[name] = {"size": st.st_size, "mtime": st.st_mtime_ns}
             return self._send(200, {"pcs": pcs})
         if what == "update" and pc is None:
-            if parse_qs(urlparse(self.path).query).get("refresh") == ["1"]:
-                MIRROR.refresh()
+            if parse_qs(urlparse(self.path).query).get("refresh") == ["1"] and MIRROR.refresh():
+                threading.Timer(5, self_update).start()     # after this answer has gone out
             info = MIRROR.info()
             if info is None:
                 return self._send(404, {"error": "no game version here yet" +

@@ -4618,7 +4618,11 @@ class DartApp:
         self.root.clipboard_clear()
         self.root.clipboard_append(f"Problem report: {folder}\nNote: {note}")
         self.log(f"Problem report saved: {folder}  (path copied to the clipboard)", "ok")
-        self.set_status("Problem report saved – the folder path is in the clipboard, paste it to Claude.", "ok")
+        on_server = self.cloud is not None and bool(self.settings.get("server_url"))
+        if on_server:                    # to the Proxmox server right away (files settle for cloudsync.SETTLE s)
+            self.root.after(int((cloudsync.SETTLE + 3) * 1000), self.cloud.sync_now)
+        self.set_status("Problem report saved" + (" (and sent to the server)" if on_server else "") +
+                        " – the folder path is in the clipboard, paste it to Claude.", "ok")
 
     def _write_report(self, note):
         stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -4653,10 +4657,12 @@ class DartApp:
         def jdump(o):
             return json.dumps(o, indent=2, default=lambda v: v.tolist() if hasattr(v, "tolist") else str(v))
 
-        L = [f"PROBLEM REPORT {time.strftime('%Y-%m-%d %H:%M:%S')}", "", f"Note: {note}", ""]
+        pc = (self.settings.get("pc_name") or (cloudsync.default_pc_name() if cloudsync else "")) or "?"
+        L = [f"PROBLEM REPORT {time.strftime('%Y-%m-%d %H:%M:%S')}", f"PC: {pc}", "", f"Note: {note}", ""]
         L += ["== Versions", f"python {platform.python_version()}, opencv {cv.__version__}, numpy {np.__version__}, "
               f"customtkinter {ctk.__version__}, {platform.platform()}", ""]
-        L += ["== Settings", jdump(self.settings), ""]
+        L += ["== Settings", jdump({k: ("(hidden)" if k == "server_token" and v else v)    # never the access key
+                                    for k, v in self.settings.items()}), ""]
         L += ["== Cameras"]
         for s in self.engine.slots:
             L.append(f"{s.name}: source {s.source}, stats "

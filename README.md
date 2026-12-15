@@ -33,7 +33,13 @@ the game sends `history.db` (when it changed) and the new photos of `throwlog/` 
 (each PC uploads only its own games; the others are kept in its `history.db`, marked with the PC they were
 played on). So the statistics, the heatmaps and the player list are the same everywhere. A game of another PC
 that is deleted here is deleted on that PC too.
-Everything also stays on the PC; without the server the game works the same. Update the server:
+**Problem reports** (F12 → ⚠ Report problem) go to the server right away, before any waiting photos. On any PC
+`py reports.py` lists the reports of all PCs with their note, `py reports.py get <PC>/<time>` (or `get all`)
+downloads them into `throwlog/reports/<PC>_<time>/` – ready for `python evaluate.py --round …`.
+Everything also stays on the PC; without the server the game works the same.
+
+**The server updates itself:** when a new version on GitHub changes `proxmox/dartcam_server.py`, the server
+installs it (only if it compiles; the old one stays as `dartcam_server.py.bak`) and restarts. By hand:
 `pct exec <id> -- /usr/local/bin/dartcam-update`.
 
 **Run from source:** `pip install -r requirements.txt`, then

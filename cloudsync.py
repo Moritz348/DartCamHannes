@@ -118,8 +118,9 @@ class Client:
             raise SyncError("that is not a DartCam server")
         return r
 
-    def listing(self):
-        return self._req("GET", "/api/list/" + quote(self.pc)).get("files", {})
+    def listing(self, pc=None):
+        """{relative path: size} of the files of this PC (or of PC `pc`) on the server."""
+        return self._req("GET", "/api/list/" + quote(pc or self.pc)).get("files", {})
 
     def put(self, rel, data):
         return self._req("PUT", f"/api/file/{quote(self.pc)}/{quote(rel)}", data=data, timeout=120)
@@ -348,7 +349,12 @@ def sync(c, db_hash=None, progress=None, stop=None, db_path=DB_FILE, log_dir=LOG
         after_db()
     remote = c.listing()
     k = 0
-    for rel, (full, size) in sorted(local_photos(log_dir).items()):
+    # problem reports first (newest first), then the photos - a report never waits behind a big upload
+    files = local_photos(log_dir)
+    reports = sorted((k for k in files if k.startswith("throwlog/reports/")), reverse=True)
+    order = reports + sorted(k for k in files if not k.startswith("throwlog/reports/"))
+    for rel in order:
+        full, size = files[rel]
         if stop is not None and stop.is_set():
             break
         if remote.get(rel) == size:
