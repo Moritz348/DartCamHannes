@@ -15,6 +15,19 @@ calibration, `tuning.json`, `history.db`, `throwlog/`, `samples/` and the photos
 GitHub (`.gitignore`) and never touched by an update (`updater.py`). From a terminal: `python updater.py`.
 A git checkout (developer copy) is updated with `git pull` instead.
 
+**Storage server on Proxmox (games + photos, via Tailscale).** In the Proxmox host shell (node → Shell):
+
+    bash -c "$(curl -fsSL https://raw.githubusercontent.com/Moritz348/DartCamHannes/main/proxmox/dartcam-lxc.sh)"
+
+It asks a few questions (Enter = default; a Tailscale auth key from
+login.tailscale.com → Settings → Keys, or log in with the printed link), creates a Debian LXC container with
+Tailscale and the DartCam server (`proxmox/dartcam_server.py`, port 8765) and prints the address and the
+access key. Put both into the game: Settings → *Server (Proxmox)* → Test connection → Save. Every 2 minutes
+the game sends `history.db` (when it changed) and the new photos of `throwlog/` to
+`/opt/dartcam/data/<PC name>/` in the container (plus one copy of `history.db` per day in `versions/`).
+Everything also stays on the PC; without the server the game works the same. Update the server:
+`pct exec <id> -- dartcam-update`.
+
 **Run from source:** `pip install -r requirements.txt`, then
 
     python game.py
