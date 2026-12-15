@@ -1214,7 +1214,9 @@ class DartApp:
         self.cloud = None
         if cloudsync is not None:
             self.cloud = cloudsync.CloudSync(lambda: self.settings,
-                                             log=lambda m, level="info": self.engine_events_log(level, m))
+                                             log=lambda m, level="info": self.engine_events_log(level, m),
+                                             history=self.history,
+                                             on_import=lambda r: self.events.put(("call", self._cloud_imported, r)))
         self.game = None                     # the running mode (modes.py)
         self.mode_key, self.mode_opts, self.names = None, {}, []
         self.records = collections.OrderedDict()   # check id -> what happened in that check
@@ -2042,7 +2044,26 @@ class DartApp:
             return "not set up", DIM
         st = self.cloud.status()
         color = {True: ACCENT, False: RED}.get(st.get("ok"), DIM)
-        return ("⏳ " if st.get("busy") else "") + st.get("text", ""), color
+        text = ("⏳ " if st.get("busy") else "") + st.get("text", "")
+        if st.get("shared"):                     # the games of the other PCs could not be read
+            text, color = text + "\n⚠ " + st["shared"], ORANGE if st.get("ok") else color
+        return text, color
+
+    def _cloud_imported(self, res):
+        """Games / names of other PCs arrived (cloudsync.import_others) - GUI thread."""
+        roster = self.settings.setdefault("players", [])
+        have = {n.casefold() for n in roster}
+        new = [n for n in res.get("names") or [] if n.casefold() not in have]
+        if new:
+            roster.extend(new[:max(0, MAX_ROSTER - len(roster))])
+            self._save_settings()
+        self._history_rev += 1                   # the statistics (window + web page) read history.db again
+        parts = [f"{res['games']} game(s) of {', '.join(res['pcs'])}"]
+        if new:
+            parts.append(f"new players: {', '.join(new[:8])}" + (" …" if len(new) > 8 else ""))
+        if res.get("deleted"):
+            parts.append(f"{res['deleted']} game(s) deleted on another PC")
+        self.log("Server: " + " · ".join(parts), "ok")
 
     def _server_test(self):
         if cloudsync is None:

@@ -29,6 +29,10 @@ a copy of the newest GitHub commit (checked every 30 min and on every "Check for
 fallback when the server cannot be reached. Every 2 minutes
 the game sends `history.db` (when it changed) and the new photos of `throwlog/` to
 `/opt/dartcam/data/<PC name>/` in the container (plus one copy of `history.db` per day in `versions/`).
+**All devices together:** every PC also gets the games and player names of the other PCs from the server
+(each PC uploads only its own games; the others are kept in its `history.db`, marked with the PC they were
+played on). So the statistics, the heatmaps and the player list are the same everywhere. A game of another PC
+that is deleted here is deleted on that PC too.
 Everything also stays on the PC; without the server the game works the same. Update the server:
 `pct exec <id> -- dartcam-update`.
 

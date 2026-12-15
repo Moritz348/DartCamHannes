@@ -8,7 +8,10 @@ Settings (settings.json, Settings → Server in the game):
     "pc_name"       the folder of this PC on the server (default: the computer name)
 
 What happens, in a background thread, every SYNC_EVERY seconds (and right away after sync_now()):
-    history.db   a consistent copy (sqlite backup) goes up when it changed since the last upload
+    history.db   a copy with only the games played on THIS PC (+ all player names) goes up when it changed
+    other PCs    their history.db comes down when it changed and their games + names are put into this
+                 PC's history.db (marked with their PC name) - so the statistics cover all devices and
+                 every PC knows every player (History.import_remote / own_only_copy)
     throwlog/    every photo / report file the server does not have yet (or with another size)
 Everything stays on this PC as well: the game works the same without the server.
 
@@ -128,8 +131,77 @@ class Client:
     def update_zip(self):
         return self._req("GET", "/api/update/zip", timeout=300, raw=True)
 
+    def pcs(self):
+        """{pc name: {"size", "mtime"}} of every PC whose history.db is on the server."""
+        try:
+            return self._req("GET", "/api/pcs").get("pcs", {})
+        except SyncError as e:
+            if "404" in str(e) or "unknown request" in str(e):
+                raise SyncError("the server is too old for shared statistics - update it in the Proxmox shell: "
+                                "pct exec <container id> -- dartcam-update") from e
+            raise
 
-def db_snapshot(path=DB_FILE):
+    def download(self, pc, rel):
+        return self._req("GET", f"/api/file/{quote(pc)}/{quote(rel)}", timeout=120, raw=True)
+
+
+def db_snapshot(path=DB_FILE, history=None):
+    """What this PC uploads as history.db, as bytes: with `history` (the game's History) only the games
+    played here plus all player names; else a plain consistent copy of the file. None = no database."""
+    if history is None and not os.path.exists(path):
+        return None
+    fd, tmp = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        if history is not None:
+            history.own_only_copy(tmp)
+        else:
+            src = sqlite3.connect(path)
+            dst = sqlite3.connect(tmp)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+        with open(tmp, "rb") as f:
+            return f.read()
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def import_others(c, history, seen, stop=None):
+    """Bring the games and names of every other PC into this PC's history.db (History.import_remote).
+    seen: {pc: (size, mtime)} of the databases already imported - only changed ones are read again.
+    Returns {"games", "names", "deleted", "pcs"} of what changed. Raises SyncError."""
+    total = {"games": 0, "names": [], "deleted": 0, "pcs": []}
+    for pc, meta in sorted(c.pcs().items()):
+        if pc == c.pc or (stop is not None and stop.is_set()):
+            continue
+        key = (meta.get("size"), meta.get("mtime"))
+        if seen.get(pc) == key:
+            continue
+        data = c.download(pc, "history.db")
+        fd, tmp = tempfile.mkstemp(suffix=".db")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            r = history.import_remote(tmp, pc, c.pc)
+        except sqlite3.DatabaseError as e:
+            raise SyncError(f"the games of {pc} could not be read ({e})") from e
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        seen[pc] = key
+        total["games"] += r["games"]
+        total["deleted"] += r["deleted"]
+        total["names"] += [n for n in r["names"] if n not in total["names"]]
+        total["pcs"].append(pc)
+    return total
     """A consistent copy of history.db as bytes (sqlite backup: safe while the game writes)."""
     if not os.path.exists(path):
         return None
@@ -174,12 +246,15 @@ def local_photos(root=LOG_DIR):
 class CloudSync:
     """The background sync. status() -> dict for the Settings screen; never raises."""
 
-    def __init__(self, get_settings, log=None):
+    def __init__(self, get_settings, log=None, history=None, on_import=None):
         self.get_settings = get_settings          # () -> settings dict (read again every round)
         self.log = log or (lambda text, level="info": None)
+        self.history = history                    # the game's History: shared games + names of all PCs
+        self.on_import = on_import                # (result of import_others) -> None, from this thread
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._db_hash = None
+        self._seen = {}                           # other PCs' databases already imported
         self.state = {"enabled": False, "ok": None, "text": "not set up", "last": None, "uploaded": 0,
                       "busy": False}
         self._thread = threading.Thread(target=self._run, name="cloudsync", daemon=True)
@@ -230,22 +305,47 @@ class CloudSync:
         def progress(k):
             self.state["uploaded"] = self.state.get("uploaded", 0) + 1
             self.state["text"] = f"uploading photos … {k}"
-        n, self._db_hash = sync(c, self._db_hash, progress, self._stop)
+
+        def shared():                             # between the games upload and the (long) photo upload
+            if self.history is None:
+                return
+            try:
+                res = import_others(c, self.history, self._seen, self._stop)
+            except SyncError as e:
+                self.state["shared"] = str(e)
+                if self.state.get("shared_ok") is not False:
+                    self.log(f"Server sync: {e}", "warn")
+                self.state["shared_ok"] = False
+                return
+            self.state.update(shared_ok=True, shared="")
+            if res["pcs"] and self.on_import is not None:
+                self.on_import(res)
+
+        roster = (self.get_settings() or {}).get("players") or []
+        n, self._db_hash = sync(c, self._db_hash, progress, self._stop, history=self.history, roster=roster,
+                                after_db=shared)
         return n
 
 
-def sync(c, db_hash=None, progress=None, stop=None, db_path=DB_FILE, log_dir=LOG_DIR):
-    """Upload history.db (when its content differs from db_hash) and the missing photos.
+def sync(c, db_hash=None, progress=None, stop=None, db_path=DB_FILE, log_dir=LOG_DIR, history=None, roster=(),
+         after_db=None):
+    """Upload history.db (when its content differs from db_hash) and the missing photos. With `history`
+    only this PC's games go up, plus every name of `roster` (the saved players). after_db() is called
+    between the two (the games of the other PCs come in there).
     Returns (number of uploaded files, hash of the uploaded database). Raises SyncError."""
     c.ping()
     n = 0
-    snap = db_snapshot(db_path)
+    if history is not None and roster:
+        history.add_players(roster)
+    snap = db_snapshot(db_path, history)
     if snap is not None:
         h = hashlib.sha256(snap).hexdigest()
         if h != db_hash:
             c.put("history.db", snap)
             db_hash = h
             n += 1
+    if after_db is not None:
+        after_db()
     remote = c.listing()
     k = 0
     for rel, (full, size) in sorted(local_photos(log_dir).items()):

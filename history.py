@@ -66,7 +66,13 @@ CREATE INDEX IF NOT EXISTS throws_player ON throws(player_id);
 CREATE INDEX IF NOT EXISTS visits_player ON visits(player_id);
 CREATE INDEX IF NOT EXISTS gp_player ON game_players(player_id);
 CREATE INDEX IF NOT EXISTS games_started ON games(started);
+CREATE TABLE IF NOT EXISTS remote_deletes (
+    uid TEXT PRIMARY KEY, origin TEXT NOT NULL, at TEXT NOT NULL);
 """
+# Games of other PCs (cloudsync.py, via the Proxmox server) live in the same tables with games.origin = the
+# name of the PC they were played on (NULL = played here). import_remote() replaces all games of one PC;
+# own_only_copy() is what this PC uploads (only its own games, so nothing is passed around twice).
+# remote_deletes: games of other PCs deleted here - their PC deletes them too when it reads this database.
 
 
 def now():
@@ -112,6 +118,9 @@ class History:
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA foreign_keys = ON")
         self.con.executescript(SCHEMA)
+        cols = {r["name"] for r in self.con.execute("PRAGMA table_info(games)")}
+        if "origin" not in cols:                     # databases from before the server sync
+            self.con.execute("ALTER TABLE games ADD COLUMN origin TEXT")
         self.con.commit()
 
     def close(self):
@@ -221,7 +230,98 @@ class History:
 
     def delete_game(self, game_id):
         with self.lock, self.con:
+            row = self.con.execute("SELECT uid, origin FROM games WHERE id = ?", (game_id,)).fetchone()
+            if row is not None and row["origin"]:        # played on another PC: it deletes it there too
+                self.con.execute("INSERT OR REPLACE INTO remote_deletes VALUES (?, ?, ?)",
+                                 (row["uid"], row["origin"], now()))
             self.con.execute("DELETE FROM games WHERE id = ?", (game_id,))
+
+    # ------------------------------------------------------------------ other PCs (cloudsync.py)
+    def add_players(self, names):
+        """Make sure these names are in the players table (so they reach the other PCs)."""
+        with self.lock, self.con:
+            for n in names or []:
+                if str(n).strip():
+                    self.player_id(n)
+
+    def player_names(self):
+        """Every name in the players table (also those without games)."""
+        with self.lock:
+            return [r["name"] for r in self.con.execute("SELECT name FROM players ORDER BY id")]
+
+    def import_remote(self, path, origin, me):
+        """Replace the games of PC `origin` with those in its database file `path` (only the games that
+        were played there), and delete own games that the other PC deleted. me = this PC's name.
+        Returns {"games": n, "names": [new player names], "deleted": n}."""
+        out = {"games": 0, "names": [], "deleted": 0}
+        with self.lock:
+            before = {n.casefold() for n in self.player_names()}
+            self.con.execute("ATTACH DATABASE ? AS r", (path,))
+            try:
+                with self.con:
+                    rt = {r["name"] for r in self.con.execute("SELECT name FROM r.sqlite_master WHERE type='table'")}
+                    if "games" not in rt:
+                        return out
+                    # own games the other PC deleted
+                    if "remote_deletes" in rt:
+                        for r in self.con.execute("SELECT uid FROM r.remote_deletes WHERE origin = ?", (me,)).fetchall():
+                            out["deleted"] += self.con.execute(
+                                "DELETE FROM games WHERE uid = ? AND origin IS NULL", (r["uid"],)).rowcount
+                    # all names (also of players without games)
+                    pmap = {}
+                    for p in self.con.execute("SELECT id, name FROM r.players").fetchall():
+                        pmap[p["id"]] = self.player_id(p["name"])
+                    # the games of that PC: replace them all
+                    self.con.execute("DELETE FROM games WHERE origin = ?", (origin,))
+                    gcols = {r["name"] for r in self.con.execute("PRAGMA r.table_info(games)")}
+                    where = " WHERE origin IS NULL" if "origin" in gcols else ""
+                    skip = {r["uid"] for r in self.con.execute("SELECT uid FROM remote_deletes")}
+                    have = {r["uid"] for r in self.con.execute("SELECT uid FROM games")}
+                    for g in self.con.execute(f"SELECT * FROM r.games{where}").fetchall():
+                        if g["uid"] in skip or g["uid"] in have:
+                            continue
+                        gid = self.con.execute(
+                            """INSERT INTO games (uid, started, ended, mode, title, kind, options, finished, winner,
+                               darts, state, origin) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            (g["uid"], g["started"], g["ended"], g["mode"], g["title"], g["kind"], g["options"],
+                             g["finished"], g["winner"], g["darts"], g["state"], origin)).lastrowid
+                        rid = g["id"]
+                        self.con.executemany("INSERT INTO game_players VALUES (?,?,?,?,?,?,?,?)", [
+                            (gid, r["position"], pmap.get(r["player_id"]) or self.player_id(r["name"] or "?"),
+                             r["name"], r["won"], r["main"], r["darts"], r["stats"])
+                            for r in self.con.execute("SELECT * FROM r.game_players WHERE game_id = ?", (rid,))])
+                        self.con.executemany("INSERT INTO throws VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", [
+                            (gid, r["seq"], r["position"], pmap.get(r["player_id"]), r["turn"], r["leg"], r["label"],
+                             r["points"], r["x"], r["y"], r["target"], r["hit"])
+                            for r in self.con.execute("SELECT * FROM r.throws WHERE game_id = ?", (rid,))])
+                        self.con.executemany("INSERT INTO visits VALUES (?,?,?,?,?,?,?,?,?)", [
+                            (gid, r["position"], pmap.get(r["player_id"]), r["leg"], r["n"], r["points"],
+                             r["darts"], r["bust"], r["finish"])
+                            for r in self.con.execute("SELECT * FROM r.visits WHERE game_id = ? ORDER BY rowid",
+                                                      (rid,))])
+                        out["games"] += 1
+            finally:
+                self.con.execute("DETACH DATABASE r")
+            out["names"] = [n for n in self.player_names() if n.casefold() not in before]
+        return out
+
+    def own_only_copy(self, dest):
+        """A copy of this database in the file `dest` with only the games played here (what is uploaded).
+        The player names and remote_deletes stay in it."""
+        with self.lock:
+            dst = sqlite3.connect(dest)
+            try:
+                self.con.backup(dst)
+            finally:
+                dst.close()
+        dst = sqlite3.connect(dest)
+        try:
+            dst.execute("PRAGMA foreign_keys = ON")
+            dst.execute("DELETE FROM games WHERE origin IS NOT NULL")
+            dst.commit()
+            dst.execute("VACUUM")
+        finally:
+            dst.close()
 
     # ------------------------------------------------------------------ reading
     def _game_ids(self, player=None, mode=None, kind=None, scope="all", finished_only=False):

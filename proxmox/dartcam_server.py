@@ -10,6 +10,7 @@ Every PC that plays sends its data here (cloudsync.py in the game):
 HTTP API (every request needs  Authorization: Bearer <token>):
     GET  /api/ping                      -> {"ok": true, "server": "dartcam", "version": .., "free_gb": ..}
     GET  /api/list/<pc>                 -> {"files": {"throwlog/x.jpg": size, ...}}
+    GET  /api/pcs                       -> {"pcs": {pc: {"size", "mtime"}}} - PCs with a history.db
     PUT  /api/file/<pc>/<path>          body = the file (written atomically)
     GET  /api/file/<pc>/<path>          the file (restore)
     GET  /api/update[?refresh=1]        -> {"version": sha, "date", "message"} of the game version kept here
@@ -40,7 +41,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "2"
+VERSION = "3"
 TOKEN = os.environ.get("DARTCAM_TOKEN", "").strip()
 DATA = os.path.abspath(os.environ.get("DARTCAM_DATA", "/opt/dartcam/data"))
 PORT = int(os.environ.get("DARTCAM_PORT", "8765"))
@@ -170,6 +171,14 @@ class Handler(BaseHTTPRequestHandler):
                     except OSError:
                         pass
             return self._send(200, {"files": files})
+        if what == "pcs":                        # every PC with a games database (shared statistics)
+            pcs = {}
+            for name in sorted(os.listdir(DATA)):
+                db = os.path.join(DATA, name, "history.db")
+                if PC_RE.match(name) and os.path.isfile(db):
+                    st = os.stat(db)
+                    pcs[name] = {"size": st.st_size, "mtime": st.st_mtime_ns}
+            return self._send(200, {"pcs": pcs})
         if what == "update" and pc is None:
             if parse_qs(urlparse(self.path).query).get("refresh") == ["1"]:
                 MIRROR.refresh()
