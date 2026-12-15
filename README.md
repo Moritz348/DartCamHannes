@@ -1,50 +1,90 @@
 # DartCamHannes – automatic dart scorer
 
-## Install & update
+## Quick start (copy & paste)
 
-**Install on a Windows PC** (installs Python if needed, the game into `%LOCALAPPDATA%\DartCamHannes`,
-its packages and a *DartCam* shortcut on the desktop). In PowerShell:
+Every grey box has a copy button on the right (on GitHub). `<ID>` = the number of your DartCam container
+on Proxmox (e.g. `103`).
 
-    irm https://raw.githubusercontent.com/Moritz348/DartCamHannes/main/install.ps1 | iex
+### 1. Install DartCam on a Windows PC
 
-Running it again repairs / updates the installation.
+Open **PowerShell** (Windows key → type `PowerShell` → Enter) and paste:
 
-**Update** – in the game: Settings → *Updates (GitHub)* → Check for updates → Install update → Restart.
-The newest commit on `main` is the newest version. Only program files are replaced: settings,
-calibration, `tuning.json`, `history.db`, `throwlog/`, `samples/` and the photos are never uploaded to
-GitHub (`.gitignore`) and never touched by an update (`updater.py`). From a terminal: `python updater.py`.
-A git checkout (developer copy) is updated with `git pull` instead.
+```powershell
+irm https://raw.githubusercontent.com/Moritz348/DartCamHannes/main/install.ps1 | iex
+```
 
-**Storage server on Proxmox (games + photos, via Tailscale).** In the Proxmox host shell (node → Shell):
+It installs Python if needed, the game into `%LOCALAPPDATA%\DartCamHannes`, its packages (a few minutes – PyTorch
+is big) and a **DartCam** shortcut on the desktop. Running it again repairs / updates the installation.
 
-    bash -c "$(curl -fsSL https://raw.githubusercontent.com/Moritz348/DartCamHannes/main/proxmox/dartcam-lxc.sh)"
+If PowerShell says *running scripts is disabled*, paste this once and then the line above again:
 
-It asks a few questions (Enter = default; a Tailscale auth key from
-login.tailscale.com → Settings → Keys, or log in with the printed link), creates a Debian LXC container with
-Tailscale and the DartCam server (`proxmox/dartcam_server.py`, port 8765) and prints the address and the
-access key. Put both into the game: Settings → *Server (Proxmox)* → Test connection → Save. Several addresses
-are allowed (commas): the Tailscale name / IP and the IP at home, e.g. `dartcam, 192.168.0.50` – the one that
-answers is used (`http://` and port 8765 are added). Game updates then come from the server as well: it keeps
-a copy of the newest GitHub commit (checked every 30 min and on every "Check for updates"); GitHub is only the
-fallback when the server cannot be reached. Every 2 minutes
-the game sends `history.db` (when it changed) and the new photos of `throwlog/` to
-`/opt/dartcam/data/<PC name>/` in the container (plus one copy of `history.db` per day in `versions/`).
-**All devices together:** every PC also gets the games and player names of the other PCs from the server
-(each PC uploads only its own games; the others are kept in its `history.db`, marked with the PC they were
-played on). So the statistics, the heatmaps and the player list are the same everywhere. A game of another PC
-that is deleted here is deleted on that PC too.
-**Problem reports** (F12 → ⚠ Report problem) go to the server right away, before any waiting photos. On any PC
-`py reports.py` lists the reports of all PCs with their note, `py reports.py get <PC>/<time>` (or `get all`)
-downloads them into `throwlog/reports/<PC>_<time>/` – ready for `python evaluate.py --round …`.
-Everything also stays on the PC; without the server the game works the same.
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
 
-**The server updates itself:** when a new version on GitHub changes `proxmox/dartcam_server.py`, the server
-installs it (only if it compiles; the old one stays as `dartcam_server.py.bak`) and restarts. By hand:
-`pct exec <id> -- /usr/local/bin/dartcam-update`.
+### 2. Storage server on Proxmox (once)
 
-**Run from source:** `pip install -r requirements.txt`, then
+In the Proxmox web page: your node → **Shell**, paste and answer the questions (Enter = default):
 
-    python game.py
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/Moritz348/DartCamHannes/main/proxmox/dartcam-lxc.sh)"
+```
+
+It creates a container with Tailscale and the DartCam server and prints the **address** and the **access key**.
+Tailscale: paste an auth key (login.tailscale.com → Settings → Keys) or open the printed link – and wait until the
+script is finished.
+
+Show the address and the access key again later:
+
+```bash
+pct exec <ID> -- sh -c '. /etc/dartcam/server.env; echo "Address(es): $(tailscale ip -4), $(hostname -I | cut -d" " -f1)"; echo "Access key:  $DARTCAM_TOKEN"; echo "Server: $(systemctl is-active dartcam)"'
+```
+
+### 3. Connect each PC to the server
+
+In DartCam: **Settings → Server (Proxmox)** → paste the address(es) and the access key → *Test connection* →
+**Save**. Leave *This PC* empty. Away from home the PC also needs [Tailscale](https://tailscale.com/download)
+(same account).
+
+### 4. Cameras
+
+Settings → Cameras: the camera address (e.g. `http://192.168.0.126:8080/video`). In a game press **F12** and
+click the 20 once.
+
+### Handy commands
+
+| what | where | command |
+|---|---|---|
+| update the game | DartCam | Settings → Updates → *Check for updates* → *Install update* → *Restart* |
+| is Tailscale logged in? | Proxmox shell | `pct exec <ID> -- tailscale status` |
+| log Tailscale in again | Proxmox shell | `pct exec <ID> -- tailscale up --hostname=dartcam` |
+| server log | Proxmox shell | `pct exec <ID> -- journalctl -u dartcam -n 50` |
+| update the server by hand | Proxmox shell | `pct exec <ID> -- /usr/local/bin/dartcam-update` |
+| list the problem reports of all PCs | PC, in the game folder | `py reports.py` |
+| download problem reports | PC, in the game folder | `py reports.py get all` |
+| run from the source code | PC, in the game folder | `pip install -r requirements.txt` then `py game.py` |
+
+## How it works
+
+* **Updates.** The newest commit on `main` is the newest version. With a server the PCs update from it (it keeps a
+  copy of the newest GitHub commit, checked every 30 min and on every *Check for updates*); GitHub is only the
+  fallback. Only program files are replaced: settings, calibration, `tuning.json`, `history.db`, `throwlog/`,
+  `samples/` and the photos are never uploaded to GitHub (`.gitignore`) and never touched by an update
+  (`updater.py`). A git checkout (developer copy) is updated with `git pull` instead.
+* **The server updates itself:** when a new version changes `proxmox/dartcam_server.py`, the server installs it
+  (only if it compiles; the old one stays as `dartcam_server.py.bak`) and restarts.
+* **Games + photos.** Every 2 minutes each PC sends its games (`history.db`) and new photos (`throwlog/`) to
+  `/opt/dartcam/data/<PC name>/` in the container (plus one copy of `history.db` per day in `versions/`).
+  Everything also stays on the PC; without the server the game works the same.
+* **Several addresses** (commas): the Tailscale IP / name and the IP at home, e.g. `dartcam, 192.168.0.50` – the
+  one that answers is used (`http://` and port 8765 are added).
+* **All devices together:** every PC also gets the games and player names of the other PCs (each PC uploads only
+  its own games). So the statistics, heatmaps and the player list are the same everywhere. A game of another PC
+  that is deleted here is deleted on that PC too.
+* **Problem reports** (F12 → ⚠ Report problem) go to the server right away. `py reports.py get <PC>/<time>`
+  puts one into `throwlog/reports/<PC>_<time>/` – ready for `py evaluate.py --round …`.
+
+## Using the game
 
 Setup screen: players (every name is saved for good; type a few letters to search them, a new name is added with one tap), 301/501/701, double out, the cameras (1–4) and debug mode on/off.
 A camera is an IP Webcam URL (`http://…:8080/video`), a webcam number (`0`) or a folder of
@@ -122,6 +162,12 @@ is opened again, which makes it live. Settings: `lag_wait`, `lag_change`, `lag_l
 | `tuning.py`, `tuning.json` | detection settings you changed (`python tuning.py` lists all) |
 | `evaluate.py` | accuracy test (run before and after every change of the detection) |
 | `label_tips.py`, `train_tips.py` | mark true tips in logged throws, train the tip AI |
+| `updater.py` | updates the game (from the Proxmox server, else GitHub) |
+| `cloudsync.py` | sends games + photos to the server, brings in the games and names of the other PCs |
+| `reports.py` | lists / downloads the problem reports of all PCs from the server |
+| `install.ps1` | installs the game on a Windows PC from GitHub |
+| `proxmox/dartcam-lxc.sh` | creates the server container on Proxmox (Tailscale + server) |
+| `proxmox/dartcam_server.py` | the storage + update server in that container |
 
 ## Data
 
