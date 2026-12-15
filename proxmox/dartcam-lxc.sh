@@ -60,13 +60,15 @@ if [[ -z "${TS_AUTHKEY+x}" ]]; then
     echo
 fi
 
-pct status "$CTID" &>/dev/null && die "container $CTID exists already"
+pct status "$CTID" &>/dev/null && die "container $CTID exists already (remove it with: pct destroy $CTID)"
 
-# ---- template
+# ---- template (for the CPU of this host: amd64 on normal PCs / servers, arm64 on ARM boards)
 msg "Debian template"
+ARCH=$(dpkg --print-architecture)
 pveam update >/dev/null || true
-TEMPLATE=$(pveam available --section system | awk '{print $2}' | grep -E '^debian-[0-9]+-standard' | sort -V | tail -1)
-[[ -n "$TEMPLATE" ]] || die "no Debian template found (pveam available)"
+TEMPLATE=$(pveam available --section system | awk '{print $2}' \
+    | grep -E "^debian-[0-9]+-standard_.*_${ARCH}\.tar" | sort -V | tail -1)
+[[ -n "$TEMPLATE" ]] || die "no Debian template for $ARCH found (pveam available --section system)"
 if ! pveam list "$TMPL_STORAGE" | grep -q "$TEMPLATE"; then
     pveam download "$TMPL_STORAGE" "$TEMPLATE" >/dev/null
 fi
@@ -79,11 +81,22 @@ pct create "$CTID" "$TMPL_STORAGE:vztmpl/$TEMPLATE" \
     --rootfs "$CT_STORAGE:$DISK_GB" --net0 "$NET0" \
     --unprivileged 1 --features nesting=1 --onboot 1 --tags dartcam \
     --description "DartCam storage server - games + photos. https://github.com/$REPO" >/dev/null
-cat >>"/etc/pve/lxc/$CTID.conf" <<'EOF'
+modprobe tun 2>/dev/null || true
+TS_USERSPACE=""
+if [[ -c /dev/net/tun ]]; then                 # Tailscale needs /dev/net/tun in the container
+    cat >>"/etc/pve/lxc/$CTID.conf" <<'EOF'
 lxc.cgroup2.devices.allow: c 10:200 rwm
 lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
 EOF
-pct start "$CTID"
+else
+    echo "${c_err}!${c_off} /dev/net/tun is missing on this host - Tailscale runs in userspace mode"
+    TS_USERSPACE=1
+fi
+if ! pct start "$CTID"; then
+    echo -e "\n${c_err}The container does not start. Details:${c_off}"
+    pct start "$CTID" --debug 2>&1 | tail -30 || true
+    die "container $CTID was created but does not start - send this output. Remove it with: pct destroy $CTID"
+fi
 msg "Waiting for the network"
 for _ in $(seq 60); do
     pct exec "$CTID" -- getent hosts deb.debian.org &>/dev/null && break
@@ -144,7 +157,11 @@ systemctl enable --now dartcam >/dev/null 2>&1
 
 echo "==> Tailscale"
 curl -fsSL https://tailscale.com/install.sh | sh >/dev/null
-systemctl enable --now tailscaled >/dev/null 2>&1
+if [[ -n "${TS_USERSPACE:-}" ]]; then          # no /dev/net/tun: Tailscale without a tun device
+    sed -i 's/^FLAGS=.*/FLAGS="--tun=userspace-networking"/' /etc/default/tailscaled
+fi
+systemctl enable tailscaled >/dev/null 2>&1
+systemctl restart tailscaled
 if [[ -n "${TS_AUTHKEY:-}" ]]; then
     tailscale up --authkey="$TS_AUTHKEY" --hostname="$CT_HOSTNAME"
 else
@@ -155,7 +172,7 @@ INNER
 pct push "$CTID" "$SETUP" /root/dartcam-setup.sh
 rm -f "$SETUP"
 pct exec "$CTID" -- env RAW="$RAW" REPO="$REPO" CT_HOSTNAME="$CT_HOSTNAME" TS_AUTHKEY="${TS_AUTHKEY:-}" \
-    bash /root/dartcam-setup.sh
+    TS_USERSPACE="$TS_USERSPACE" bash /root/dartcam-setup.sh
 pct exec "$CTID" -- rm -f /root/dartcam-setup.sh
 
 # ---- result
