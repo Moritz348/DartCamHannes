@@ -70,6 +70,7 @@ click the 20 once.
 | update the server by hand | Proxmox shell | `pct exec <ID> -- /usr/local/bin/dartcam-update` |
 | list the problem reports of all PCs | PC, in the game folder | `py reports.py` |
 | download problem reports | PC, in the game folder | `py reports.py get all` |
+| get deleted photos back from the server | PC, in the game folder | `py cloudsync.py restore` (or `restore 20261201` for one day) |
 | run from the source code | PC, in the game folder | `pip install -r requirements.txt` then `py game.py` |
 
 ## How it works
@@ -84,6 +85,9 @@ click the 20 once.
 * **Games + photos.** Every 2 minutes each PC sends its games (`history.db`) and new photos (`throwlog/`) to
   `/opt/dartcam/data/<PC name>/` in the container (plus one copy of `history.db` per day in `versions/`).
   Everything also stays on the PC; without the server the game works the same.
+* **Old photos off the PC:** Settings → Server → *Photos*: keep all, or delete them from this PC after 7 / 30 /
+  90 days. Only photos the server has (same size, checked in the same sync) are deleted – never the problem
+  reports or the logs. `py cloudsync.py restore` brings them back (e.g. to label old throws).
 * **Several addresses** (commas): the Tailscale IP / name and the IP at home, e.g. `dartcam, 192.168.0.50` – the
   one that answers is used (`http://` and port 8765 are added).
 * **All devices together:** every PC also gets the games and player names of the other PCs (each PC uploads only

@@ -11,7 +11,6 @@ read and measured later like local ones (python evaluate.py --round throwlog/rep
 
 Reports of other PCs are saved as throwlog/reports/<PC>_<time>/ (own reports are already here: skipped).
 """
-import json
 import os
 import sys
 
@@ -23,14 +22,10 @@ PREFIX = "throwlog/reports/"
 
 
 def client():
-    try:
-        with open(os.path.join(HERE, "settings.json"), "r", encoding="utf-8") as f:
-            s = json.load(f)
-    except (OSError, ValueError):
-        s = {}
-    if not (s.get("server_url") and s.get("server_token")):
+    c = cloudsync.client_from_settings()
+    if c is None:
         sys.exit("No server set up - in the game: Settings → Server (Proxmox).")
-    return cloudsync.Client(s["server_url"], s["server_token"], s.get("pc_name"))
+    return c
 
 
 def all_reports(c):

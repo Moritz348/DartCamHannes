@@ -112,7 +112,11 @@ DEFAULT_SETTINGS = {"sources": ["http://192.168.0.126:8080/video"], "players": [
                     "mode_options": {}, "chosen": {}, "last_mode": {}, "sound": {}}
 WEB_COLORS = {"info": "#f2f2f2", "ok": "#8bd17c", "warn": "#ffb74d", "error": "#ff6b6b", "dim": "#b3b3b3"}
 
-CLOSE_CALL_MM = 2.0       # a dart closer than this to a wire is marked as a close call
+# Settings → Server: how long photos stay on this PC once they are on the server (cloudsync.prune_photos)
+KEEP_PHOTOS = [("Keep all photos on this PC", 0), ("Delete from this PC after 7 days (on the server)", 7),
+               ("Delete from this PC after 30 days (on the server)", 30),
+               ("Delete from this PC after 90 days (on the server)", 90)]
+CLOSE_CALL_MM = 2.0      # a dart closer than this to a wire is marked as a close call
 KEEP_FRAMES = 6           # the newest checks keep their pictures in memory (older: from the files)
 STALL_SECONDS = 2.0       # no new camera frame for this long -> "camera stalled"
 MAX_PLAYERS = 8           # players in one game
@@ -1962,6 +1966,13 @@ class DartApp:
             e.pack(side="left")
             self.server_entries[key] = e
         row = ctk.CTkFrame(panel, fg_color="transparent")
+        row.pack(anchor="w", padx=24, pady=2)
+        ctk.CTkLabel(row, text="Photos", width=100, anchor="w", font=(FONT, 15)).pack(side="left")
+        self.keep_var = ctk.StringVar(value=KEEP_PHOTOS[0][0])
+        ctk.CTkOptionMenu(row, values=[t for t, _ in KEEP_PHOTOS], variable=self.keep_var, width=420, height=34,
+                          font=(FONT, 15), fg_color=CARD, button_color=CARD_HI, button_hover_color=LINE
+                          ).pack(side="left")
+        row = ctk.CTkFrame(panel, fg_color="transparent")
         row.pack(anchor="w", padx=24, pady=(6, 0), fill="x")
         ghost_button(row, "Test connection", self._server_test, width=150).pack(side="left")
         ghost_button(row, "Open server page", self._server_page, width=150).pack(side="left", padx=(8, 0))
@@ -2144,6 +2155,8 @@ class DartApp:
             e.delete(0, "end")
             if self.settings.get(k):
                 e.insert(0, str(self.settings[k]))
+        days = self.settings.get("photo_keep_days") or 0
+        self.keep_var.set(next((t for t, d in KEEP_PHOTOS if d == days), KEEP_PHOTOS[0][0]))
         text, color = self._server_status_text()
         self.server_info.configure(text=text, text_color=color)
         self.web_var.set(bool(self.settings.get("web", True)))
@@ -2171,6 +2184,7 @@ class DartApp:
         if server["server_url"] and cloudsync is not None:
             server["server_url"] = ", ".join(cloudsync.addresses(server["server_url"]))
         self.settings.update(server)            # saved by apply_settings below
+        self.settings["photo_keep_days"] = dict(KEEP_PHOTOS).get(self.keep_var.get(), 0)
         err = self.apply_settings(sources, bool(self.web_var.get()), port, debug=bool(self.debug_var.get()))
         if err:
             self.settings_error.configure(text=err)

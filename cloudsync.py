@@ -15,7 +15,11 @@ What happens, in a background thread, every SYNC_EVERY seconds (and right away a
     throwlog/    every photo / report file the server does not have yet (or with another size)
 Everything stays on this PC as well: the game works the same without the server.
 
-    python cloudsync.py http://dartcam:8765 <token>     one sync from the terminal
+Old photos: with "photo_keep_days" (Settings → Server: keep photos on this PC 7 / 30 / 90 days) photos that
+are older AND on the server are deleted from this PC (never the problem reports or the logs).
+
+    py cloudsync.py                     one sync from the terminal (the server of settings.json)
+    py cloudsync.py restore [20261201]  get this PC's deleted photos back from the server (all / one day)
 """
 import hashlib
 import json
@@ -358,17 +362,28 @@ class CloudSync:
             if res["pcs"] and self.on_import is not None:
                 self.on_import(res)
 
-        roster = (self.get_settings() or {}).get("players") or []
-        n, self._db_hash = sync(c, self._db_hash, progress, self._stop, history=self.history, roster=roster,
-                                after_db=shared)
+        def pruned(count, freed):
+            self.log(f"Server sync: {count} old photo(s) deleted from this PC - they are on the server "
+                     f"({freed / 1e6:.0f} MB freed; back with: py cloudsync.py restore)", "info")
+            self.state["pruned"] = self.state.get("pruned", 0) + count
+
+        s = self.get_settings() or {}
+        try:
+            keep = int(s.get("photo_keep_days") or 0)
+        except (TypeError, ValueError):
+            keep = 0
+        n, self._db_hash = sync(c, self._db_hash, progress, self._stop, history=self.history,
+                                roster=s.get("players") or [], after_db=shared, keep_days=keep, on_pruned=pruned)
         return n
 
 
 def sync(c, db_hash=None, progress=None, stop=None, db_path=DB_FILE, log_dir=LOG_DIR, history=None, roster=(),
-         after_db=None):
+         after_db=None, keep_days=0, on_pruned=None):
     """Upload history.db (when its content differs from db_hash) and the missing photos. With `history`
     only this PC's games go up, plus every name of `roster` (the saved players). after_db() is called
     between the two (the games of the other PCs come in there).
+    keep_days > 0: photos older than that are deleted from this PC once the server has them
+    (prune_photos; on_pruned(count, bytes) is called when some were).
     Returns (number of uploaded files, hash of the uploaded database). Raises SyncError."""
     c.ping()
     n = 0
@@ -400,24 +415,96 @@ def sync(c, db_hash=None, progress=None, stop=None, db_path=DB_FILE, log_dir=LOG
                 data = f.read()
         except OSError:
             continue
-        c.put(rel, data)
+        r = c.put(rel, data)
+        if r.get("size") == size:                 # the server confirms it has the whole file
+            remote[rel] = size
         n += 1
         k += 1
         if progress:
             progress(k)
+    if keep_days and keep_days > 0 and not (stop is not None and stop.is_set()):
+        count, freed = prune_photos(files, remote, keep_days)
+        if count and on_pruned:
+            on_pruned(count, freed)
     return n, db_hash
+
+
+PHOTO_EXT = (".jpg", ".jpeg", ".png")
+
+
+def prune_photos(files, remote, keep_days):
+    """Delete the photos (throwlog/, throwlog/cam2 ... - never the problem reports or the logs) that are
+    older than keep_days AND on the server with the same size (remote: the server's list of this round).
+    Returns (number of deleted files, bytes freed). They come back with: py cloudsync.py restore"""
+    cutoff = time.time() - keep_days * 86400
+    count = freed = 0
+    for rel, (full, size) in files.items():
+        if rel.startswith("throwlog/reports/") or not rel.lower().endswith(PHOTO_EXT):
+            continue
+        if remote.get(rel) != size:
+            continue
+        try:
+            if os.path.getmtime(full) >= cutoff:
+                continue
+            os.remove(full)
+        except OSError:
+            continue
+        count += 1
+        freed += size
+    return count, freed
+
+
+def restore_photos(c, log_dir=LOG_DIR, day=None, progress=None):
+    """Download this PC's photos from the server that are not on this PC (any more) - e.g. to label old
+    throws with label_tips.py. day: only those of one day ("20261201", the start of the file names).
+    Returns the number of downloaded files."""
+    n = 0
+    for rel, size in sorted(c.listing().items()):
+        if not rel.startswith("throwlog/") or rel.startswith("throwlog/reports/"):
+            continue
+        if day and not os.path.basename(rel).startswith(day):
+            continue
+        dst = os.path.join(log_dir, *rel[len("throwlog/"):].split("/"))
+        if os.path.exists(dst) and os.path.getsize(dst) == size:
+            continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        data = c.download(c.pc, rel)
+        with open(dst + ".part", "wb") as f:
+            f.write(data)
+        os.replace(dst + ".part", dst)
+        n += 1
+        if progress:
+            progress(n)
+    return n
+
+
+def client_from_settings():
+    """A Client for the server of Settings → Server (settings.json), or None."""
+    try:
+        with open(os.path.join(HERE, "settings.json"), "r", encoding="utf-8") as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(s, dict) and s.get("server_url") and s.get("server_token")):
+        return None
+    return Client(s["server_url"], s["server_token"], s.get("pc_name"))
 
 
 if __name__ == "__main__":
     import sys
-    if len(sys.argv) < 3:
-        print(__doc__)
-        sys.exit(1)
-    cl = Client(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+    args = sys.argv[1:]
+    cl = client_from_settings()
+    if cl is None:
+        sys.exit("No server set up - in the game: Settings → Server (Proxmox).")
     try:
-        print("server:", cl.ping())
-        count, _ = sync(cl, progress=lambda k: print(f"\r{k} file(s)", end="", flush=True))
-        print(f"\ndone - {count} file(s) uploaded as '{cl.pc}'")
+        print("server:", cl.ping(), "as", cl.pc)
+        if args[:1] == ["restore"]:
+            count = restore_photos(cl, day=args[1] if len(args) > 1 else None,
+                                   progress=lambda k: print(f"\r{k} photo(s)", end="", flush=True))
+            print(f"\ndone - {count} photo(s) downloaded into throwlog/")
+        else:
+            count, _ = sync(cl, progress=lambda k: print(f"\r{k} file(s)", end="", flush=True))
+            print(f"\ndone - {count} file(s) uploaded")
     except SyncError as e:
         print("error:", e)
         sys.exit(1)
