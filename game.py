@@ -1557,6 +1557,7 @@ class DartApp:
         for key, cls in modes.MODES.items():
             out.append({"key": getattr(cls, "key", key) or key, "title": getattr(cls, "title", key),
                         "kind": getattr(cls, "kind", "game"), "description": getattr(cls, "description", ""),
+                        "counts": getattr(cls, "counts", True),
                         "options": [dict(o) for o in getattr(cls, "OPTIONS", [])]})
         return out
 
@@ -3029,6 +3030,7 @@ class DartApp:
                              "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                              "title": st.get("title") or self.mode_key, "kind": st.get("kind", "game"),
                              "names": list(self.names), "options": dict(self.mode_opts),
+                             "counts": getattr(g, "counts", True),
                              "subtitle": self._options_text(), "time": time.strftime("%H:%M"), "throws": []}
             self.sessions.append(self._session)
         s = self._session
@@ -3045,6 +3047,8 @@ class DartApp:
         """The running game into history.db - again after every change (darts, corrections, undo, the end)."""
         g = self.game
         if self.history is None or g is None or s is not self._session:
+            return
+        if not getattr(g, "counts", True):     # test mode: never goes to the statistics
             return
         try:
             visits = g.visits() if hasattr(g, "visits") else []
@@ -4923,9 +4927,10 @@ class DartApp:
                 if s.get("throws") and s.get("_web_ref") is not s["throws"]:
                     self.web.set_throws(s["id"], s["throws"])
                     s["_web_ref"] = s["throws"]
-            refs = tuple(id(s["throws"]) for s in self.sessions if s.get("throws"))
+            counted = [s for s in self.sessions if s.get("throws") and s.get("counts", True)]   # no test mode
+            refs = tuple(id(s["throws"]) for s in counted)
             if refs and getattr(self, "_web_all_ref", None) != refs:
-                self.web.set_throws("all", [t for s in self.sessions for t in s.get("throws") or []])
+                self.web.set_throws("all", [t for s in counted for t in s["throws"]])
                 self._web_all_ref = refs
         except Exception:
             self._loop_error("giving the darts to the web view")

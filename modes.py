@@ -67,6 +67,7 @@ class Mode:
     key = ""
     title = ""
     kind = "game"                    # "game" | "training"
+    counts = True                    # False: never saved to history.db (statistics) - test mode
     description = ""
     OPTIONS = []
     DARTS_PER_TURN = 3
@@ -107,7 +108,7 @@ class Mode:
     @classmethod
     def info(cls):
         return {"key": cls.key, "title": cls.title, "kind": cls.kind, "description": cls.description,
-                "options": [dict(o) for o in cls.OPTIONS]}
+                "counts": cls.counts, "options": [dict(o) for o in cls.OPTIONS]}
 
     # ------------------------------------------------------------------ state
     def _reset(self):
@@ -1103,10 +1104,44 @@ class CheckoutDrill(Mode):
                 "results": [{"finish": f, "ok": ok, "darts": d} for f, ok, d in p.results]}
 
 
+# ============================================================================ test mode
+class TestMode(Mode):
+    """Free throwing for testing the system (camera, detection, corrections, web view).
+    counts = False: game.py never saves it to history.db, so it stays out of every statistic."""
+    key = "test"
+    title = "Test mode"
+    kind = "game"
+    counts = False
+    description = "Throw freely to test the system (camera, detection, corrections). " \
+                  "Never ends and is NOT saved to the statistics."
+
+    def _setup(self):
+        for p in self.players:
+            p.points = 0
+
+    def _dart(self, p, hit):
+        p.points += hit.points
+        return {"type": "score", "text": f"{hit.label} ({hit.points})"}
+
+    def hint(self):
+        return "TEST MODE - not saved to the statistics"
+
+    def _main(self, p):
+        return p.points
+
+    def _sub(self, p):
+        return f"{p.darts} darts · Ø {3.0 * p.points / p.darts if p.darts else 0:.1f}"
+
+    def _stats(self, p):
+        return {"darts": p.darts, "points": p.points,
+                "avg": round(3.0 * p.points / p.darts, 2) if p.darts else 0.0}
+
+
 # ============================================================================ registry
 MODES = {
     "x01": X01Mode, "atc": AroundTheClockMode, "shanghai": ShanghaiMode, "cricket": CricketMode,
     "doubles": DoublesDrill, "bobs27": Bobs27Drill, "target100": TargetDrill, "checkout": CheckoutDrill,
+    "test": TestMode,
 }
 
 
@@ -1330,6 +1365,11 @@ def _selftest():
         raise AssertionError("start 1 must be refused")
     except ValueError:
         pass
+
+    # --- test mode: free throwing, never finishes, does not count
+    g = TestMode(["A"])
+    play(g, ["T20", "5", "MISS", "|", "BULL"])
+    assert g.players[0].points == 115 and not g.finished and not TestMode.counts and X01Mode.counts
 
     # --- every mode: generic contract
     for key, cls in MODES.items():
