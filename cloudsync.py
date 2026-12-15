@@ -138,7 +138,7 @@ class Client:
         except SyncError as e:
             if "404" in str(e) or "unknown request" in str(e):
                 raise SyncError("the server is too old for shared statistics - update it in the Proxmox shell: "
-                                "pct exec <container id> -- dartcam-update") from e
+                                "pct exec <container id> -- /usr/local/bin/dartcam-update") from e
             raise
 
     def download(self, pc, rel):

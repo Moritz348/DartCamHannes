@@ -34,7 +34,7 @@ the game sends `history.db` (when it changed) and the new photos of `throwlog/` 
 played on). So the statistics, the heatmaps and the player list are the same everywhere. A game of another PC
 that is deleted here is deleted on that PC too.
 Everything also stays on the PC; without the server the game works the same. Update the server:
-`pct exec <id> -- dartcam-update`.
+`pct exec <id> -- /usr/local/bin/dartcam-update`.
 
 **Run from source:** `pip install -r requirements.txt`, then
 

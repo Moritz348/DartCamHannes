@@ -12,7 +12,7 @@
 #
 # Without questions: set the variables first, e.g.
 #   CTID=120 CT_STORAGE=local-lvm DISK_GB=64 TS_AUTHKEY=tskey-auth-... bash -c "$(curl ...)"
-# Update the server later (inside the container):  dartcam-update
+# Update the server later (Proxmox shell):  pct exec <id> -- /usr/local/bin/dartcam-update
 
 set -euo pipefail
 REPO="${DARTCAM_REPO:-Moritz348/DartCamHannes}"
@@ -194,6 +194,6 @@ ${c_ok}DartCam storage server is ready${c_off}  (container $CTID, $CT_HOSTNAME)
 
   Data:     /opt/dartcam/data/<pc name>/  (history.db, versions/, throwlog/)
   Logs:     pct exec $CTID -- journalctl -u dartcam -f
-  Update:   pct exec $CTID -- dartcam-update
+  Update:   pct exec $CTID -- /usr/local/bin/dartcam-update
   Key again: pct exec $CTID -- cat /etc/dartcam/server.env
 EOF
