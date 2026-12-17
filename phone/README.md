@@ -11,6 +11,7 @@ from the server (`/api/stats`).
 - `www/app.js`: screens, local storage, sync, statistics
 - `android/`: the Capacitor Android project (generated, plus `MainActivity.java` and the manifest edits:
   plain HTTP, vibration, and Android 17's `ACCESS_LOCAL_NETWORK` permission)
+- `publish_apk.py`: builds the APK and puts it on the server for download
 
 ## Updates
 
@@ -31,21 +32,20 @@ commit (every 30 min or "Check GitHub now"), and the phone fetches the changed f
     node phone/test_game.js 2000   # random games: modes.py and game.js give the same throws / visits / state
     node phone/test_db.js          # the phone history.db imported with history.py gives the same statistics
 
-## Build the APK
+## Install on a phone
 
-Needs Node and Android Studio (its SDK and its JDK in `jbr`).
+Open the DartCam server's web page on the phone (e.g. http://192.168.0.182:8765), log in with the access key,
+Status → **Phone app** → **Download DartCam.apk**, open it and install. In the app: allow "Nearby devices" (Android 17
+needs it to reach the server in the home network), then Settings: the same server address(es) and access key as on
+the PC (Settings → Server).
 
-    cd phone
-    npm install
-    npm run sync                   # copies sql.js and www/ into the Android project
-    $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-    cd android; .\gradlew.bat assembleDebug
-    # -> android/app/build/outputs/apk/debug/app-debug.apk
+## Put a new APK on the server
 
-Install a new version over the old one: the games on the phone stay. It has to be built on the same PC,
-because of the debug signing key in `%USERPROFILE%\.android`.
+Only needed after changes in `android/` (everything in `www/` reaches the phones by itself, see Updates).
+Needs Node and Android Studio (its SDK and the JDK in its `jbr` folder):
 
-## On the phone
+    py phone/publish_apk.py              # builds the APK and uploads it to the server (settings.json)
+    py phone/publish_apk.py --no-build   # uploads the last build
 
-Settings: the same server address(es) and access key as on the PC (Settings → Server). Allow "Nearby devices"
-when asked: Android 17 needs it to reach the server in the home network.
+The phones install it from the web page again; their games stay. It has to be built on the same PC every time
+(debug signing key in `%USERPROFILE%\.android`), otherwise Android refuses to install it over the old one.

@@ -125,7 +125,7 @@
       store("dc.web.ready", { version: m.version, date: m.date, message: m.message, path: path, dir: name });
       return { state: "ready", version: m.version, text: changed.length + " file(s) new" };
     }, function (e) {
-      if (e.needsApk) return { state: "needs-apk", version: m.version, text: "this version needs a new APK (build it on the PC)" };
+      if (e.needsApk) return { state: "needs-apk", version: m.version, text: "this version needs a new app: install it from the DartCam server's web page (Status → Phone app → Download)" };
       throw e;
     });
   }

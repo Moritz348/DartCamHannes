@@ -96,6 +96,14 @@
         <a class="btn ghost" href="/api/backup">⬇ Backup of all games</a>
       </div>
     </div>
+    <div class="card">
+      <h3>Phone app (Android)</h3>
+      <div class="big" id="app-ver">–</div>
+      <div class="muted" id="app-text"></div>
+      <div class="row" style="margin-top:12px">
+        <a class="btn hidden" id="app-dl" href="/api/app/apk">⬇ Download DartCam.apk</a>
+      </div>
+    </div>
   </div>
 
   <h2 id="pcs">PCs</h2>
@@ -191,6 +199,13 @@ async function loadStatus() {
   $("srv-ver").textContent = "Version " + st.server.version;
   $("srv-text").innerHTML = (st.server.self_update ? "updates itself from GitHub" : "self update is off") +
     (st.server.update_pending && st.server.self_update ? ' · <span class="warn">a new server version is waiting – press "Check GitHub now"</span>' : "");
+  const app = st.app;
+  $("app-ver").textContent = app ? (app.version || "uploaded") : "not uploaded yet";
+  $("app-text").textContent = app
+    ? `${bytes(app.size)} · uploaded ${ago(app.uploaded, now)} · open this page on the phone to install it; ` +
+      "it updates itself after that"
+    : "on the PC: py phone/publish_apk.py (builds the APK and uploads it here)";
+  $("app-dl").classList.toggle("hidden", !app);
 
   const rows = st.pcs.map((p) => {
     let ver = '<span class="badge">unknown</span>';

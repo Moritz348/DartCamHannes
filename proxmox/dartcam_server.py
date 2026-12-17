@@ -28,6 +28,8 @@ HTTP API (every request needs  Authorization: Bearer <token>, or the web page's 
     GET  /api/phone                     -> {"version", "date", "message", "files": {path: sha256}}: the phone app's
                                            web files (phone/www/ of that commit) - the phone app updates itself
     GET  /api/phone/file/<path>         one of those files
+    GET  /api/app/apk                   the phone app to install (DartCam.apk) - the web page links it
+    PUT  /api/app/apk                   upload a new DartCam.apk (phone/publish_apk.py on the PC)
 
 Game updates: the server keeps a copy of the newest commit of the GitHub repo (checks every
 DARTCAM_UPDATE_EVERY seconds and on refresh=1), so the PCs update from here; GitHub is only their fallback.
@@ -64,7 +66,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "6"
+VERSION = "7"
 TOKEN = os.environ.get("DARTCAM_TOKEN", "").strip()
 DATA = os.path.abspath(os.environ.get("DARTCAM_DATA", "/opt/dartcam/data"))
 PORT = int(os.environ.get("DARTCAM_PORT", "8765"))
@@ -229,6 +231,26 @@ def phone_files():
         return _PHONE["files"]
 
 
+# ----------------------------------------------------------------------------- the phone app to install
+def app_paths():
+    return os.path.join(DATA, "DartCam.apk"), os.path.join(DATA, "DartCam.apk.json")
+
+
+def app_info():
+    """{"size", "uploaded", "version", "sha256"} of the uploaded DartCam.apk, or None."""
+    apk, meta = app_paths()
+    if not os.path.isfile(apk):
+        return None
+    try:
+        with open(meta, "r", encoding="utf-8") as f:
+            info = json.load(f)
+    except (OSError, ValueError):
+        info = {}
+    info["size"] = os.path.getsize(apk)
+    info.setdefault("uploaded", os.path.getmtime(apk))
+    return info
+
+
 # ----------------------------------------------------------------------------- the PCs
 SEEN = {}                        # pc -> {"version", "seen", "addr"} (also in <DATA>/<pc>/client.json)
 SEEN_LOCK = threading.Lock()
@@ -324,7 +346,7 @@ def status():
                      "last_check": MIRROR.last_try or None, "error": MIRROR.error},
             "disk": {"total": du.total, "used": du.used, "free": du.free,
                      "data": sum(p["bytes"] for p in _STATUS["pcs"])},
-            "pcs": _STATUS["pcs"]}
+            "pcs": _STATUS["pcs"], "app": app_info()}
 
 
 def reports():
@@ -636,6 +658,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 shutil.copyfileobj(f, self.wfile, 1 << 20)
             return
+        if what == "app" and pc == "apk":
+            apk = app_paths()[0]
+            try:
+                f = open(apk, "rb")
+            except OSError:
+                return self._send(404, {"error": "no phone app uploaded yet (phone/publish_apk.py on the PC)"})
+            with f:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.android.package-archive")
+                self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+                self.send_header("Content-Disposition", 'attachment; filename="DartCam.apk"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                shutil.copyfileobj(f, self.wfile, 1 << 20)
+            return
         if what == "phone" and pc is None:
             files, info = phone_files(), MIRROR.info()
             if not files or info is None:
@@ -662,10 +699,43 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, body=f.read(), ctype=ctype)
         self._send(404, {"error": "unknown request"})
 
+    def _put_app(self):
+        """PUT /api/app/apk: a new DartCam.apk (an APK is a zip: it must start with PK)."""
+        try:
+            size = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            size = -1
+        if not 0 < size <= MAX_BODY:
+            return self._send(413, {"error": "missing or too large Content-Length"})
+        apk, meta = app_paths()
+        part = apk + ".part"
+        h, left = hashlib.sha256(), size
+        with open(part, "wb") as f:
+            while left > 0:
+                chunk = self.rfile.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                f.write(chunk)
+                h.update(chunk)
+                left -= len(chunk)
+        with open(part, "rb") as f:
+            magic = f.read(2)
+        if left or magic != b"PK":
+            os.remove(part)
+            return self._send(400, {"error": "upload cut off" if left else "that is not an APK"})
+        os.replace(part, apk)
+        info = {"version": self.headers.get("X-DartCam-App-Version", "")[:64], "uploaded": time.time(),
+                "sha256": h.hexdigest()}
+        with open(meta, "w", encoding="utf-8") as f:
+            json.dump(info, f)
+        self._send(200, dict(info, ok=True, size=size))
+
     def do_PUT(self):
         if not self._auth():
             return
         what, pc, rel = self._route()
+        if what == "app" and pc == "apk":
+            return self._put_app()
         path = safe_path(pc, rel) if what == "file" else None
         if path is None:
             return self._send(400, {"error": "bad path"})

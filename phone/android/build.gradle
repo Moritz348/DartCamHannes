@@ -22,6 +22,11 @@ allprojects {
         google()
         mavenCentral()
     }
+    // Windows: build outside the project (OneDrive locks files in its folders and the build fails)
+    def local = System.getenv("LOCALAPPDATA")
+    if (local) {
+        layout.buildDirectory = new File(local, "DartCamPhoneBuild/" + project.name)
+    }
 }
 
 task clean(type: Delete) {
