@@ -46,7 +46,7 @@ def version():
                              text=True, check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         sha = ""
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(APK))) + (f" · {sha}" if sha else "")
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(APK))) + (f" ({sha})" if sha else "")
 
 
 def upload():
@@ -55,7 +55,7 @@ def upload():
     bases = [u.strip().rstrip("/") for u in str(s.get("server_url") or "").split(",") if u.strip()]
     token = str(s.get("server_token") or "").strip()
     if not bases or not token:
-        sys.exit("No server in settings.json (Settings → Server in the game).")
+        sys.exit("No server in settings.json (Settings > Server in the game).")
     with open(APK, "rb") as f:
         data = f.read()
     ver = version()
@@ -70,7 +70,7 @@ def upload():
             with urllib.request.urlopen(req, timeout=120) as r:
                 json.loads(r.read())
             print(f"DartCam.apk ({len(data) / 1e6:.1f} MB, {ver}) is on the server: {base}")
-            print("On the phone: open that address in the browser, log in, Status → Phone app → Download.")
+            print("On the phone: open that address in the browser, log in, Status > Phone app > Download.")
             return
         except urllib.error.HTTPError as e:
             if e.code == 404:
