@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#111318">
+<title>DartCam</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============================================================ home -->
+<section id="home" class="screen">
+  <header class="top">
+    <h1>🎯 DartCam</h1>
+    <button class="pill" id="syncPill" data-go="settings">…</button>
+  </header>
+  <div class="scroll">
+    <button class="resume update hidden" id="updateBtn"></button>
+    <button class="resume hidden" id="resumeBtn"></button>
+    <div class="modes">
+      <button class="mode-card" data-new="x01"><b>X01</b><span>301 · 501 · 701, legs &amp; sets</span></button>
+      <button class="mode-card" data-new="cricket"><b>Cricket</b><span>15–20 &amp; bull</span></button>
+    </div>
+    <div class="row2">
+      <button class="btn" data-go="stats">📊 Statistics</button>
+      <button class="btn" data-go="settings">⚙️ Settings</button>
+    </div>
+    <h2>Played on this phone</h2>
+    <div id="recent" class="list"></div>
+  </div>
+</section>
+
+<!-- ============================================================ setup -->
+<section id="setup" class="screen hidden">
+  <header class="top">
+    <button class="back" data-back>‹</button>
+    <h1 id="setupTitle">X01</h1>
+    <span></span>
+  </header>
+  <div class="scroll">
+    <h2>Players <small>(throwing order — tap to remove)</small></h2>
+    <div id="chosen" class="chips"></div>
+    <div class="add-row">
+      <input id="newName" placeholder="New player" autocomplete="off" maxlength="40">
+      <button class="btn small" id="addName">Add</button>
+    </div>
+    <div id="known" class="chips known"></div>
+    <h2>Options</h2>
+    <div id="options" class="options"></div>
+  </div>
+  <footer class="bottom">
+    <button class="btn primary big" id="startBtn">Start game</button>
+  </footer>
+</section>
+
+<!-- ============================================================ play -->
+<section id="play" class="screen hidden">
+  <header class="top slim">
+    <button class="back" data-back>‹</button>
+    <div class="ptitle"><b id="playTitle"></b><span id="playSub"></span></div>
+    <span></span>
+  </header>
+  <div id="board" class="board"></div>
+  <div class="turnbar">
+    <div class="darts" id="darts"></div>
+    <div class="hint" id="hint"></div>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+  <div class="keypad" id="keypad"></div>
+  <div id="endOverlay" class="overlay hidden"></div>
+</section>
+
+<!-- ============================================================ stats -->
+<section id="stats" class="screen hidden">
+  <header class="top">
+    <button class="back" data-back>‹</button>
+    <h1>Statistics</h1>
+    <button class="pill" id="statsReload">↻</button>
+  </header>
+  <div class="filters">
+    <select id="scope"></select>
+    <select id="statMode">
+      <option value="">All modes</option>
+      <option value="x01">X01</option>
+      <option value="cricket">Cricket</option>
+    </select>
+  </div>
+  <div class="scroll" id="statsBody"></div>
+</section>
+
+<!-- ============================================================ player -->
+<section id="player" class="screen hidden">
+  <header class="top">
+    <button class="back" data-back>‹</button>
+    <h1 id="playerName"></h1>
+    <span></span>
+  </header>
+  <div class="scroll" id="playerBody"></div>
+</section>
+
+<!-- ============================================================ settings -->
+<section id="settings" class="screen hidden">
+  <header class="top">
+    <button class="back" data-back>‹</button>
+    <h1>Settings</h1>
+    <span></span>
+  </header>
+  <div class="scroll">
+    <h2>DartCam server</h2>
+    <p class="muted">The same as on the PC (Settings → Server): the address and the access key.
+      Several addresses separated by commas are tried one after the other (e.g. Tailscale, then home Wi-Fi).</p>
+    <label>Server address<input id="sUrl" placeholder="http://100.x.x.x:8765, http://192.168.0.x:8765" autocomplete="off"></label>
+    <label>Access key<input id="sToken" type="password" autocomplete="off"></label>
+    <label>Name of this device on the server<input id="sDevice" placeholder="Phone" maxlength="64" autocomplete="off"></label>
+    <div class="row2">
+      <button class="btn" id="sTest">Test connection</button>
+      <button class="btn primary" id="sSave">Save &amp; sync</button>
+    </div>
+    <p id="sMsg" class="msg"></p>
+    <h2>Sync</h2>
+    <p id="syncInfo" class="muted"></p>
+    <h2>App version</h2>
+    <p id="verInfo" class="muted"></p>
+    <div class="row2">
+      <button class="btn" id="vCheck">Check for updates</button>
+      <button class="btn" id="vBuiltIn">Use built-in version</button>
+    </div>
+    <p id="vMsg" class="msg"></p>
+  </div>
+</section>
+
+<script src="sql-wasm.js"></script>
+<script src="game.js"></script>
+<script src="db.js"></script>
+<script src="update.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

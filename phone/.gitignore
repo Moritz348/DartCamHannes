@@ -1,0 +1,9 @@
+node_modules/
+www/sql-wasm.js
+www/sql-wasm.wasm
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/app/src/main/assets/public/
+*.apk

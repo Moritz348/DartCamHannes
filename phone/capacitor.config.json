@@ -1,0 +1,7 @@
+{
+  "appId": "de.dartcam.phone",
+  "appName": "DartCam",
+  "webDir": "www",
+  "android": { "allowMixedContent": true },
+  "plugins": { "CapacitorHttp": { "enabled": true } }
+}

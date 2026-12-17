@@ -25,6 +25,9 @@ HTTP API (every request needs  Authorization: Bearer <token>, or the web page's 
     GET  /api/update[?refresh=1]        -> {"version": sha, "date", "message"} of the game version kept here
                                            (refresh=1: ask GitHub first, at most once a minute)
     GET  /api/update/zip                the game itself (zip of that commit) - updater.py installs it
+    GET  /api/phone                     -> {"version", "date", "message", "files": {path: sha256}}: the phone app's
+                                           web files (phone/www/ of that commit) - the phone app updates itself
+    GET  /api/phone/file/<path>         one of those files
 
 Game updates: the server keeps a copy of the newest commit of the GitHub repo (checks every
 DARTCAM_UPDATE_EVERY seconds and on refresh=1), so the PCs update from here; GitHub is only their fallback.
@@ -42,6 +45,7 @@ Settings (environment, /etc/dartcam/server.env in the container):
 
     python3 dartcam_server.py           run (systemd: dartcam.service)
 """
+import hashlib
 import hmac
 import http.cookies
 import importlib.util
@@ -60,7 +64,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "5"
+VERSION = "6"
 TOKEN = os.environ.get("DARTCAM_TOKEN", "").strip()
 DATA = os.path.abspath(os.environ.get("DARTCAM_DATA", "/opt/dartcam/data"))
 PORT = int(os.environ.get("DARTCAM_PORT", "8765"))
@@ -195,6 +199,34 @@ def game_file(rel):
     except (OSError, zipfile.BadZipFile):
         pass
     return None
+
+
+# ----------------------------------------------------------------------------- the phone app's files
+_PHONE = {"key": None, "files": {}}
+_PHONE_LOCK = threading.Lock()
+
+
+def phone_files():
+    """{path: bytes} of phone/www/ in the game copy (cached until game.zip changes). {} = none."""
+    path = os.path.join(UPDATE_DIR, "game.zip")
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    key = (st.st_size, st.st_mtime_ns)
+    with _PHONE_LOCK:
+        if _PHONE["key"] != key:
+            files = {}
+            try:
+                with zipfile.ZipFile(path) as z:
+                    for n in z.namelist():
+                        parts = n.split("/")
+                        if len(parts) > 3 and parts[1:3] == ["phone", "www"] and not n.endswith("/"):
+                            files["/".join(parts[3:])] = z.read(n)
+            except (OSError, zipfile.BadZipFile):
+                files = {}
+            _PHONE["key"], _PHONE["files"] = key, files
+        return _PHONE["files"]
 
 
 # ----------------------------------------------------------------------------- the PCs
@@ -604,6 +636,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 shutil.copyfileobj(f, self.wfile, 1 << 20)
             return
+        if what == "phone" and pc is None:
+            files, info = phone_files(), MIRROR.info()
+            if not files or info is None:
+                return self._send(404, {"error": "no phone app in the game copy yet"})
+            return self._send(200, {"version": info.get("version"), "date": info.get("date"),
+                                    "message": info.get("message"),
+                                    "files": {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}})
+        if what == "phone" and pc == "file":
+            data = phone_files().get(rel)
+            if data is None:
+                return self._send(404, {"error": "not found"})
+            ctype = mimetypes.guess_type(rel)[0] or "application/octet-stream"
+            return self._send(200, body=data, ctype=ctype)
         if what == "file":
             path = safe_path(pc, rel)
             if path is None:

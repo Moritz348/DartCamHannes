@@ -1,0 +1,18 @@
+{
+  "name": "dartcam-phone",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DartCam phone app: X01 and Cricket with manual input, games go to the DartCam server",
+  "scripts": {
+    "copy-sql": "node -e \"const fs=require('fs');for(const f of ['sql-wasm.js','sql-wasm.wasm'])fs.copyFileSync('node_modules/sql.js/dist/'+f,'www/'+f)\"",
+    "sync": "npm run copy-sql && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "sql.js": "^1.17.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.0"
+  }
+}

@@ -1,0 +1,51 @@
+# DartCam phone app (Android)
+
+Play X01 and Cricket on the phone without a camera: you tap what you hit (Double / Triple + number, 25, Bull, Miss).
+Every game is kept on the phone and uploaded to the DartCam server as its own device
+(`<device name>/history.db`, the same file and format a PC uploads with `cloudsync.py`).
+So the games show up in the statistics of every PC and of the server. The app reads the statistics of all devices
+from the server (`/api/stats`).
+
+- `www/game.js`: X01 and Cricket, ported 1:1 from `modes.py` / `x01.py`. **Change it together with modes.py.**
+- `www/db.js`: writes the phone's `history.db` (schema and filling like `history.py`)
+- `www/app.js`: screens, local storage, sync, statistics
+- `android/`: the Capacitor Android project (generated, plus `MainActivity.java` and the manifest edits:
+  plain HTTP, vibration, and Android 17's `ACCESS_LOCAL_NETWORK` permission)
+
+## Updates
+
+The app updates itself from the DartCam server, like the PCs: commit and push to GitHub, the server takes the new
+commit (every 30 min or "Check GitHub now"), and the phone fetches the changed files of `phone/www/`
+(`GET /api/phone`, `/api/phone/file/<path>`). The check runs at every app start (and in Settings → Check for updates);
+"New version ready — tap to update" on the home screen switches to the new version.
+
+- Only `phone/www/` is updated this way. A change in `android/` (Java, manifest, permissions) needs a new APK:
+  raise `NATIVE_LEVEL` in `MainActivity.java` and `"native"` in `www/update.json` together, then phones with the old
+  APK do not take that update.
+- A version that does not start twice in a row (its app.js never calls `Updater.started()`) falls back to the files in
+  the APK and is not downloaded again. Settings → "Use built-in version" does the same by hand.
+- A newly installed APK always starts with its own files (every build gets a new versionCode).
+
+## Checks
+
+    node phone/test_game.js 2000   # random games: modes.py and game.js give the same throws / visits / state
+    node phone/test_db.js          # the phone history.db imported with history.py gives the same statistics
+
+## Build the APK
+
+Needs Node and Android Studio (its SDK and its JDK in `jbr`).
+
+    cd phone
+    npm install
+    npm run sync                   # copies sql.js and www/ into the Android project
+    $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+    cd android; .\gradlew.bat assembleDebug
+    # -> android/app/build/outputs/apk/debug/app-debug.apk
+
+Install a new version over the old one: the games on the phone stay. It has to be built on the same PC,
+because of the debug signing key in `%USERPROFILE%\.android`.
+
+## On the phone
+
+Settings: the same server address(es) and access key as on the PC (Settings → Server). Allow "Nearby devices"
+when asked: Android 17 needs it to reach the server in the home network.
