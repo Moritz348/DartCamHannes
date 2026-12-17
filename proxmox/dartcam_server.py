@@ -15,7 +15,8 @@ always the newest version without restarting this program.
 HTTP API (every request needs  Authorization: Bearer <token>, or the web page's cookie):
     GET  /api/status                    server, game copy, disk, every PC (last sync, version, games, photos)
     POST /api/refresh                   ask GitHub now (and update this program if it changed)
-    GET  /api/stats[?scope=&mode=]      leaderboard + games of all PCs   GET /api/stats/player?name=..
+    GET  /api/stats[?scope=&mode=]      leaderboard + games of all PCs   GET /api/stats/player?name=..[&throws=1]
+    GET  /api/stats/game?id=N           one game with every dart (phone app: rounds + heatmap)
     GET  /api/reports                   every problem report             GET /api/backup  all history.db as zip
     GET  /api/ping                      -> {"ok": true, "server": "dartcam", "version": .., "free_gb": ..}
     GET  /api/list/<pc>                 -> {"files": {"throwlog/x.jpg": size, ...}}
@@ -66,7 +67,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "7"
+VERSION = "8"
 TOKEN = os.environ.get("DARTCAM_TOKEN", "").strip()
 DATA = os.path.abspath(os.environ.get("DARTCAM_DATA", "/opt/dartcam/data"))
 PORT = int(os.environ.get("DARTCAM_PORT", "8765"))
@@ -465,11 +466,31 @@ def stats_overview(scope, mode):
             "games": [_lean_game(g) for g in db.games(mode=mode or None, scope=scope, limit=40)]}
 
 
-def stats_player(name, scope, mode):
+def _r4(v):
+    return None if v is None else round(float(v), 4)
+
+
+def stats_player(name, scope, mode, throws=False):
+    """throws=True: also "throws": [[x, y, label], ...] of every dart (x/y None when typed in) - heatmap."""
     _, db = STATS.get()
-    s = db.player_stats(name, mode=mode or None, scope=scope, with_throws=False)
+    s = db.player_stats(name, mode=mode or None, scope=scope, with_throws=throws)
     s["recent"] = [_lean_game(g) for g in (s.get("recent") or [])[:15]]
+    if throws:
+        s["throws"] = [[_r4(t.get("x")), _r4(t.get("y")), t.get("label")] for t in s.get("throws") or []]
     return s
+
+
+def stats_game(gid):
+    """One game of the combined statistics with its darts and visits, or None."""
+    _, db = STATS.get()
+    g = db.game(gid)
+    if g is None:
+        return None
+    g.pop("state", None)
+    g["throws"] = [{"pi": t["pi"], "x": _r4(t["x"]), "y": _r4(t["y"]), "label": t["label"], "points": t["points"],
+                    "turn": t["turn"], "leg": t["leg"], "target": t["target"], "hit": t["hit"]} for t in g["throws"]]
+    g["visits"] = [{k: v[k] for k in ("position", "leg", "n", "points", "darts", "bust", "finish")} for v in g["visits"]]
+    return g
 
 
 # ----------------------------------------------------------------------------- HTTP
@@ -611,7 +632,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, stats_overview(self._query("scope", "all"), self._query("mode")))
         if what == "stats" and pc == "player":
             return self._send(200, stats_player(self._query("name"), self._query("scope", "all"),
-                                                self._query("mode")))
+                                                self._query("mode"), self._query("throws") == "1"))
+        if what == "stats" and pc == "game":
+            try:
+                g = stats_game(int(self._query("id", "-1")))
+            except ValueError:
+                g = None
+            if g is None:
+                return self._send(404, {"error": "no such game"})
+            return self._send(200, g)
         if what == "backup":
             return self._send(200, body=backup_zip(), ctype="application/zip", headers=[
                 ("Content-Disposition", f'attachment; filename="dartcam-games-{time.strftime("%Y%m%d")}.zip"')])

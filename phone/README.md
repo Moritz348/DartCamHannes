@@ -4,9 +4,13 @@ Play X01 and Cricket on the phone without a camera: you tap what you hit (Double
 Every game is kept on the phone and uploaded to the DartCam server as its own device
 (`<device name>/history.db`, the same file and format a PC uploads with `cloudsync.py`).
 So the games show up in the statistics of every PC and of the server. The app reads the statistics of all devices
-from the server (`/api/stats`).
+from the server: overview (`/api/stats`), a player with every dart for the heatmap (`/api/stats/player?...&throws=1`)
+and one game with its rounds (`/api/stats/game?id=N`).
 
-- `www/game.js`: X01 and Cricket, ported 1:1 from `modes.py` / `x01.py`. **Change it together with modes.py.**
+Settings → Developer mode shows the test mode on the start screen (like on the PC); test games are never uploaded.
+
+- `www/game.js`: X01, Cricket and the test mode, ported 1:1 from `modes.py` / `x01.py`. **Change it together with modes.py.**
+- `www/heat.js`: the dartboard heatmap (same frame, blur and colours as `stats.heatmap_rgba`)
 - `www/db.js`: writes the phone's `history.db` (schema and filling like `history.py`)
 - `www/app.js`: screens, local storage, sync, statistics
 - `android/`: the Capacitor Android project (generated, plus `MainActivity.java` and the manifest edits:

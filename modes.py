@@ -68,6 +68,7 @@ class Mode:
     title = ""
     kind = "game"                    # "game" | "training"
     counts = True                    # False: never saved to history.db (statistics) - test mode
+    developer = False                # True: only offered in developer mode (Settings) - test mode
     description = ""
     OPTIONS = []
     DARTS_PER_TURN = 3
@@ -108,7 +109,7 @@ class Mode:
     @classmethod
     def info(cls):
         return {"key": cls.key, "title": cls.title, "kind": cls.kind, "description": cls.description,
-                "counts": cls.counts, "options": [dict(o) for o in cls.OPTIONS]}
+                "counts": cls.counts, "developer": cls.developer, "options": [dict(o) for o in cls.OPTIONS]}
 
     # ------------------------------------------------------------------ state
     def _reset(self):
@@ -1112,6 +1113,7 @@ class TestMode(Mode):
     title = "Test mode"
     kind = "game"
     counts = False
+    developer = True                 # only in developer mode (Settings)
     description = "Throw freely to test the system (camera, detection, corrections). " \
                   "Never ends and is NOT saved to the statistics."
 

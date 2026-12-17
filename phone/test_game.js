@@ -1,5 +1,5 @@
 /*
- * test_game.js - plays random X01 / Cricket games with modes.py (Python) and with www/game.js and checks
+ * test_game.js - plays random X01 / Cricket / test-mode games with modes.py (Python) and with www/game.js and checks
  * that throws(), visits(), state() and the winner are the same.   node phone/test_game.js [games]
  */
 "use strict";
@@ -17,12 +17,15 @@ LABELS = ["MISS", "25", "BULL"] + [p + str(n) for n in range(1, 21) for p in (""
 rnd = random.Random(7)
 cases = []
 for i in range(${N}):
-    key = "x01" if i % 2 == 0 else "cricket"
+    key = ["x01", "cricket", "test"][i % 3]
     names = ["A", "B", "C"][:rnd.randint(1, 3)]
     if key == "x01":
         opts = {"start": rnd.choice([101, 170, 301, 501]), "double_out": rnd.random() < .7,
                 "double_in": rnd.random() < .2, "legs": rnd.randint(1, 3), "sets": rnd.randint(1, 2)}
         heavy = ["T20", "T19", "20", "D20", "D16", "D8", "BULL", "5", "1"]
+    elif key == "test":
+        opts = {}
+        heavy = LABELS
     else:
         opts = {"low": rnd.randint(14, 18), "bull": rnd.random() < .7, "points": rnd.random() < .8}
         heavy = ["T20", "T19", "T18", "T17", "T16", "T15", "BULL", "25", "D20", "3"]

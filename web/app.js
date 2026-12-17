@@ -185,7 +185,10 @@ $("resume-btn").onclick = () => go("game");
 
 // ------------------------------------------------------------------ mode select
 const choiceText = c => typeof c === "boolean" ? (c ? "Yes" : "No") : String(c);
-function modeList() { return ((S && S.modes) || []).filter(m => m.kind === modesKind); }
+function modeList() {                   // the test mode only in developer mode (Settings)
+  const dev = !!(S && S.settings && S.settings.developer);
+  return ((S && S.modes) || []).filter(m => m.kind === modesKind && (dev || !m.developer));
+}
 function roster() { return (S && (S.players || S.roster)) || []; }
 function renderModes(reset) {
   if (!S) return;
@@ -942,7 +945,8 @@ function renderSettings(entering) {
     ${sw("_web", webEdit, "Web view (this page) in the local network")}
     <div class="orow"><span>Port</span><input class="tin" style="max-width:120px" id="webport" inputmode="numeric" value="${portEdit}"></div>
     <div class="err" id="seterr"></div>
-    <button class="btn primary" style="width:100%" id="setsave">Save cameras &amp; web view</button></div>`;
+    <button class="btn primary" style="width:100%" id="setsave">Save cameras &amp; web view</button></div>
+    <div class="label">Developer</div><div class="panel">${sw("_dev", c.developer, "Developer mode (shows the test mode under Play)")}</div>`;
   h += '<div class="label">Sound &amp; caller</div>';
   if (!c.sound_ok) {
     box.innerHTML = h + `<div class="panel"><p class="status" style="padding:12px 0">🔇 No sound on the PC: ${esc(c.sound_error || "")}</p></div>`;
@@ -1012,6 +1016,7 @@ function bindSettings(c) {
   for (const b of box.querySelectorAll("[data-sw]")) b.onclick = () => {
     const k = b.dataset.sw;
     if (k === "_web") { webEdit = !webEdit; b.classList.toggle("on", webEdit); return; }
+    if (k === "_dev") { const on = !b.classList.contains("on"); b.classList.toggle("on", on); act({do: "developer", on}); return; }
     const v = !b.classList.contains("on");
     b.classList.toggle("on", v);
     sendSound({[k]: v});

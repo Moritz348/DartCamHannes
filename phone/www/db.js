@@ -58,6 +58,7 @@
 
     db.run("BEGIN");
     (games || []).forEach(function (rec) {
+      if (!DartGame.MODES[rec.key] || !DartGame.MODES[rec.key].prototype.counts) return;   // test mode: never saved
       var g = DartGame.create(rec.key, rec.names, rec.options);
       g.loadLabels(rec.events);
       var throws = g.throws();

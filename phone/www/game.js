@@ -1,5 +1,5 @@
 /*
- * game.js - X01 and Cricket for the phone: a 1:1 port of modes.py (Mode, X01Mode, CricketMode),
+ * game.js - X01, Cricket and the test mode for the phone: a 1:1 port of modes.py (Mode, X01Mode, CricketMode, TestMode),
  * x01.checkout and board.hit_from_label. Same events, same throws() / visits() / state() as on the PC,
  * so the games land in history.db exactly like games played there.
  *
@@ -98,6 +98,9 @@
   }
   Mode.prototype.DARTS_PER_TURN = 3;
   Mode.prototype.kind = "game";
+  Mode.prototype.counts = true;         // false: never saved to the statistics (test mode)
+  Mode.prototype.developer = false;     // true: only offered in developer mode
+  Mode.prototype.OPTIONS = [];
 
   Mode.prototype.parseOptions = function (given) {
     var out = {};
@@ -501,7 +504,25 @@
     }
   });
 
-  var MODES = { x01: X01Mode, cricket: CricketMode };
+  // ------------------------------------------------------------------ Test mode (developer mode only)
+  function TestMode(names, options) { Mode.call(this, names, options); }
+  inherit(TestMode, {
+    key: "test",
+    title: "Test mode",
+    counts: false,
+    developer: true,
+    _setup: function () { this.players.forEach(function (p) { p.points = 0; }); },
+    _dart: function (p, hit) {
+      p.points += hit.points;
+      return { type: "score", text: hit.label + " (" + hit.points + ")" };
+    },
+    hint: function () { return "TEST MODE - not saved to the statistics"; },
+    _main: function (p) { return p.points; },
+    _sub: function (p) { return p.darts + " darts · Ø " + (p.darts ? pyRound(3.0 * p.points / p.darts, 1) : 0).toFixed(1); },
+    _stats: function (p) { return { darts: p.darts, points: p.points, avg: p.darts ? round2(3.0 * p.points / p.darts) : 0.0 }; }
+  });
+
+  var MODES = { x01: X01Mode, cricket: CricketMode, test: TestMode };
   function create(key, names, options) {
     if (!MODES[key]) throw new Error("unknown mode '" + key + "'");
     return new MODES[key](names, options);

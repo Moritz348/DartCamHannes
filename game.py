@@ -1299,6 +1299,7 @@ class DartApp:
     events = property(lambda self: self.engine.events)
     watcher = property(lambda self: self.engine.watcher)
     debug = property(lambda self: bool(self.settings.get("debug")))
+    developer = property(lambda self: bool(self.settings.get("developer")))     # Settings: shows the test mode
 
     def slot(self, cam):
         return self.engine.slot(cam)
@@ -1555,9 +1556,11 @@ class DartApp:
             return []
         out = []
         for key, cls in modes.MODES.items():
+            if getattr(cls, "developer", False) and not self.developer:
+                continue                          # test mode: only in developer mode (Settings)
             out.append({"key": getattr(cls, "key", key) or key, "title": getattr(cls, "title", key),
                         "kind": getattr(cls, "kind", "game"), "description": getattr(cls, "description", ""),
-                        "counts": getattr(cls, "counts", True),
+                        "counts": getattr(cls, "counts", True), "developer": getattr(cls, "developer", False),
                         "options": [dict(o) for o in getattr(cls, "OPTIONS", [])]})
         return out
 
@@ -1927,6 +1930,10 @@ class DartApp:
         self.debug_var = ctk.BooleanVar(value=self.debug)
         ctk.CTkSwitch(panel, text="Debug view (camera pictures, log, tools – F12 switches during the game)",
                       variable=self.debug_var, font=(FONT, 15), progress_color=ACCENT).pack(anchor="w", padx=24)
+        self.dev_var = ctk.BooleanVar(value=self.developer)
+        ctk.CTkSwitch(panel, text="Developer mode (shows the test mode under Play)",
+                      variable=self.dev_var, font=(FONT, 15), progress_color=ACCENT).pack(anchor="w", padx=24,
+                                                                                           pady=(8, 0))
 
         section_label(panel, "Web view (phone / tablet)").pack(anchor="w", padx=24, pady=(24, 6))
         row = ctk.CTkFrame(panel, fg_color="transparent")
@@ -2152,6 +2159,7 @@ class DartApp:
             self._add_entry(self.cams_box, self.cam_entries, src, "IP Webcam URL, webcam number or folder",
                             MAX_CAMERAS, width=520, numbered="Cam")
         self.debug_var.set(self.debug)
+        self.dev_var.set(self.developer)
         for k, e in self.server_entries.items():
             e.delete(0, "end")
             if self.settings.get(k):
@@ -2186,6 +2194,7 @@ class DartApp:
             server["server_url"] = ", ".join(cloudsync.addresses(server["server_url"]))
         self.settings.update(server)            # saved by apply_settings below
         self.settings["photo_keep_days"] = dict(KEEP_PHOTOS).get(self.keep_var.get(), 0)
+        self.settings["developer"] = bool(self.dev_var.get())        # saved by apply_settings below
         err = self.apply_settings(sources, bool(self.web_var.get()), port, debug=bool(self.debug_var.get()))
         if err:
             self.settings_error.configure(text=err)
@@ -4795,12 +4804,16 @@ class DartApp:
             self.add_dart(board.hit_from_label(act["label"]), "typed")
         elif do == "setup":
             key = act["mode"]
+            if getattr(modes.MODES[key], "developer", False) and not self.developer:
+                raise ValueError("the test mode needs developer mode (Settings)")
             self.show_modes(getattr(modes.MODES[key], "kind", "game"))
             self.select_mode(key)
         elif do == "start":
             key = str(act.get("mode") or "")
             if modes is None or key not in modes.MODES:
                 raise ValueError(f"unknown mode {key!r}")
+            if getattr(modes.MODES[key], "developer", False) and not self.developer:
+                raise ValueError("the test mode needs developer mode (Settings)")
             kind = getattr(modes.MODES[key], "kind", "game")
             roster = self.settings.get("players") or []
             names = [self.remember_player(n) for n in act.get("players") or []][:MAX_PLAYERS]   # new names are saved
@@ -4869,6 +4882,15 @@ class DartApp:
                 self.show_settings()
             self.toast("Settings saved (web)", ACCENT)
             self._publish()
+        elif do == "developer":                   # Settings on the web page
+            self.settings["developer"] = bool(act["on"])
+            self._save_settings()
+            if self.screen == "settings":
+                self.show_settings()
+            elif self.screen == "modes":
+                self.show_modes(self.modes_kind)
+            self.toast("Developer mode " + ("on" if self.developer else "off") + " (web)", ACCENT)
+            self._publish()
         elif do == "delete_game":
             if self.history is not None:
                 g = self.history.game(act["id"])
@@ -4902,7 +4924,8 @@ class DartApp:
         """Everything the web page's Settings screen shows (no debug things)."""
         out = {"sources": list(self.settings.get("sources") or []), "web": bool(self.settings.get("web", True)),
                "web_port": int(self.settings.get("web_port", 8000)), "max_cameras": MAX_CAMERAS,
-               "sound_ok": self.sound is not None, "history_rev": self._history_rev}
+               "sound_ok": self.sound is not None, "history_rev": self._history_rev,
+               "developer": self.developer}
         if self.sound is None:
             out["sound_error"] = ("pygame-ce is missing or there is no audio device (pip install pygame-ce)"
                                   if sound is not None else "sound.py could not be loaded")
@@ -4991,8 +5014,8 @@ class DartApp:
 
     def _publish_now(self):
         text, level = getattr(self, "_status", ("", "info"))
-        if not hasattr(self, "_catalog"):
-            self._catalog = self.mode_catalog()
+        if getattr(self, "_catalog_dev", None) is not self.developer:     # again when developer mode changes
+            self._catalog, self._catalog_dev = self.mode_catalog(), self.developer
         if self.game is not None:
             self._record_session()                    # live darts for the heatmaps / statistics
         self._web_throws()

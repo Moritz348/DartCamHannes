@@ -190,6 +190,8 @@ def clean_action(act):
         return {"do": do, "sources": sources, "web": bool(act.get("web", True)), "web_port": port}
     if do == "delete_game":
         return {"do": do, "id": int(act["id"])}
+    if do == "developer":
+        return {"do": do, "on": bool(act.get("on"))}
     raise ValueError("unknown action")
 
 

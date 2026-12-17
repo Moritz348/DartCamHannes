@@ -21,6 +21,7 @@
     <div class="modes">
       <button class="mode-card" data-new="x01"><b>X01</b><span>301 · 501 · 701, legs &amp; sets</span></button>
       <button class="mode-card" data-new="cricket"><b>Cricket</b><span>15–20 &amp; bull</span></button>
+      <button class="mode-card test hidden" id="testCard" data-new="test"><b>Test mode</b><span>developer mode · free throwing, never saved to the statistics</span></button>
     </div>
     <div class="row2">
       <button class="btn" data-go="stats">📊 Statistics</button>
@@ -80,11 +81,7 @@
   </header>
   <div class="filters">
     <select id="scope"></select>
-    <select id="statMode">
-      <option value="">All modes</option>
-      <option value="x01">X01</option>
-      <option value="cricket">Cricket</option>
-    </select>
+    <select id="statMode"><option value="">All modes</option></select>
   </div>
   <div class="scroll" id="statsBody"></div>
 </section>
@@ -97,6 +94,16 @@
     <span></span>
   </header>
   <div class="scroll" id="playerBody"></div>
+</section>
+
+<!-- ============================================================ one game of the statistics -->
+<section id="detail" class="screen hidden">
+  <header class="top">
+    <button class="back" data-back>‹</button>
+    <h1 id="detailTitle">Game</h1>
+    <span></span>
+  </header>
+  <div class="scroll" id="detailBody"></div>
 </section>
 
 <!-- ============================================================ settings -->
@@ -120,6 +127,9 @@
     <p id="sMsg" class="msg"></p>
     <h2>Sync</h2>
     <p id="syncInfo" class="muted"></p>
+    <h2>Developer</h2>
+    <div class="opt"><span>Developer mode<br><small class="muted">shows the test mode on the start screen</small></span>
+      <button class="toggle" id="sDev"></button></div>
     <h2>App version</h2>
     <p id="verInfo" class="muted"></p>
     <div class="row2">
@@ -133,6 +143,7 @@
 <script src="sql-wasm.js"></script>
 <script src="game.js"></script>
 <script src="db.js"></script>
+<script src="heat.js"></script>
 <script src="update.js"></script>
 <script src="app.js"></script>
 </body>
