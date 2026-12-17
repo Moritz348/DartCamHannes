@@ -114,7 +114,7 @@
     return attempt(0);
   }
   function authHeaders() {
-    return { "Authorization": "Bearer " + settings.token, "X-DartCam-PC": device(), "X-DartCam-Version": VERSION };
+    return { "Authorization": "Bearer " + settings.token, "X-DartCam-PC": device(), "X-DartCam-Version": Updater.synced() || VERSION };
   }
   function device() {
     var d = String(settings.device || "").trim().replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^[-.]+|-+$/g, "");

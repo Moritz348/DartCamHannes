@@ -67,8 +67,8 @@
     return opts.request("GET", "/api/phone").then(function (m) {
       man = m;
       var cur = current();
-      if (cur.version === m.version || load("dc.web.ready", {}).version === m.version)
-        return { state: cur.version === m.version ? "current" : "ready", version: m.version, text: "up to date" };
+      if (cur.version === m.version) { store("dc.web.synced", m.version); return { state: "current", version: m.version, text: "up to date" }; }
+      if (load("dc.web.ready", {}).version === m.version) return { state: "ready", version: m.version, text: "up to date" };
       if (bad.indexOf(m.version) >= 0) return { state: "none", text: "version " + m.version.slice(0, 7) + " did not start - skipped" };
       // which files are different from the ones in use?
       var names = Object.keys(m.files);
@@ -79,6 +79,7 @@
       })).then(function () {
         var changed = names.filter(function (n) { return !same[n]; });
         if (!changed.length) {                         // a commit without phone changes: nothing to do
+          store("dc.web.synced", m.version);
           return { state: "current", version: m.version, text: "up to date" };
         }
         return download(opts, m, names, same, changed);
@@ -135,6 +136,7 @@
     var r = load("dc.web.ready", null);
     if (!r || !native) return false;
     store("dc.web", { version: r.version, date: r.date, message: r.message, dir: r.dir });
+    store("dc.web.synced", r.version);
     localStorage.removeItem("dc.web.ready");
     native.useWeb(r.path);
     return true;
@@ -142,10 +144,15 @@
 
   function ready() { return load("dc.web.ready", null); }
 
+  /** The server commit whose phone files are the ones in use (as of the last check), or null.
+   *  Sent as X-DartCam-Version, so the server's web page can compare it with its game version. */
+  function synced() { return load("dc.web.synced", null); }
+
   /** Back to the files built into the APK. */
   function builtIn() {
     if (!native) return;
     localStorage.removeItem("dc.web.ready");
+    localStorage.removeItem("dc.web.synced");
     native.useWeb("");
   }
 
@@ -157,5 +164,5 @@
 
   function started() { if (native) native.bootOk(); }
 
-  root.Updater = { check: check, apply: apply, ready: ready, builtIn: builtIn, cleanup: cleanup, current: current, started: started };
+  root.Updater = { check: check, apply: apply, ready: ready, synced: synced, builtIn: builtIn, cleanup: cleanup, current: current, started: started };
 })(typeof globalThis !== "undefined" ? globalThis : this);
